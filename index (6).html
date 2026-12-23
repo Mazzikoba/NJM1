@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Live 2D Selfie Prototype</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #141720; font-family: -apple-system, BlinkMacSystemFont, "Malgun Gothic", sans-serif;
+    color: #fff; touch-action: none;
+  }
+  #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #cam {
+    position: fixed; right: 12px; bottom: 96px; width: 92px; height: 124px;
+    object-fit: cover; border-radius: 12px; border: 2px solid rgba(255,255,255,.35);
+    transform: scaleX(-1); background: #000; z-index: 10;
+    box-shadow: 0 4px 16px rgba(0,0,0,.35);
+  }
+  .controls {
+    position: fixed; left: 0; right: 0; bottom: 16px; display: flex; justify-content: center;
+    gap: 8px; padding: 0 12px; z-index: 20; flex-wrap: wrap;
+  }
+  button, label.btn {
+    background: rgba(20, 23, 32, .76); color: #fff; border: 1px solid rgba(255,255,255,.28);
+    padding: 9px 13px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent;
+  }
+  button.active { background: #4f7cff; border-color: #82a3ff; }
+  #fileInput { display: none; }
+  #hud {
+    position: fixed; top: 12px; left: 12px; padding: 8px 11px; border-radius: 10px;
+    background: rgba(0, 0, 0, .62); font-size: 11px; line-height: 1.5; z-index: 20;
+    white-space: pre; pointer-events: none; color: #eef2ff;
+  }
+</style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <video id="cam" autoplay playsinline muted></video>
+  <div id="hud">초기화 중...</div>
+
+  <div class="controls">
+    <button id="btnStart" class="active">카메라 시작</button>
+    <button id="btnView">상반신</button>
+    <button id="btnBg">배경: 화이트</button>
+    <button id="btnCam">셀카창 숨김</button>
+    <label class="btn" for="fileInput">임시 이미지</label>
+    <button id="btnDummy" style="display:none;">더미로 복귀</button>
+    <input id="fileInput" type="file" accept="image/*" />
+  </div>
+
+<script type="module">
+import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const canvas = document.getElementById("stage");
+const ctx = canvas.getContext("2d");
+const video = document.getElementById("cam");
+const hud = document.getElementById("hud");
+const btnStart = document.getElementById("btnStart");
+const btnView = document.getElementById("btnView");
+const btnBg = document.getElementById("btnBg");
+const btnCam = document.getElementById("btnCam");
+const btnDummy = document.getElementById("btnDummy");
+const fileInput = document.getElementById("fileInput");
+
+// --- 1. 파츠 로더 (assets/ 폴더 기준) ---
+const PART_FILES = {
+  ponytail: "assets/ponytail.png",
+  body: "assets/body.png",
+  headBase: "assets/head_base.png",
+  eyesOpen: "assets/eyes_open.png",
+  eyesHalf: "assets/eyes_half.png",
+  eyesClosed: "assets/eyes_closed.png",
+  mouthClosed: "assets/mouth_closed.png",
+  mouthSmall: "assets/mouth_small.png",
+  mouthOpen: "assets/mouth_open.png",
+  hairFront: "assets/hair_front.png",
+};
+
+const parts = {};
+let hasAssetParts = false;
+let singlePreviewImg = null;
+
+function loadParts() {
+  Object.entries(PART_FILES).forEach(([key, src]) => {
+    const img = new Image();
+    img.onload = () => {
+      parts[key] = img;
+      if (parts.body && parts.headBase) hasAssetParts = true;
+    };
+    img.onerror = () => { parts[key] = null; };
+    img.src = src;
+  });
+}
+loadParts();
+
+fileInput.addEventListener("change", (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    singlePreviewImg = img;
+    btnDummy.style.display = "inline-block";
+    URL.revokeObjectURL(url);
+  };
+  img.src = url;
+});
+
+btnDummy.addEventListener("click", () => {
+  singlePreviewImg = null;
+  fileInput.value = "";
+  btnDummy.style.display = "none";
+});
+
+// --- 2. 배경 테마 및 터치 파티클 ---
+const BG_THEMES = [
+  { name: "화이트", top: "#ffffff", bottom: "#f4f6fa" },
+  { name: "다크", top: "#141720", bottom: "#1d2233" },
+  { name: "파스텔", top: "#ffe9f2", bottom: "#e8f1ff" },
+];
+let bgIndex = 0;
+const sparkles = [];
+
+canvas.addEventListener("pointerdown", (e) => {
+  for (let i = 0; i < 8; i++) {
+    const angle = (Math.PI * 2 * i) / 8 + Math.random() * 0.4;
+    const speed = 1.5 + Math.random() * 2.5;
+    sparkles.push({
+      x: e.clientX,
+      y: e.clientY,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 1.2,
+      life: 1.0,
+      size: 6 + Math.random() * 6,
+      color: i % 2 === 0 ? "#ff85b3" : "#ffd166",
+    });
+  }
+});
+
+// --- 3. 상태 및 NaN 방어 유틸 ---
+const state = {
+  viewMode: "bust", // "bust" | "full"
+  running: false,
+  starting: false,
+  faceDetected: false,
+  yaw: 0, pitch: 0, roll: 0,
+  blinkL: 0, blinkR: 0, jaw: 0, smile: 0,
+  hairAngle: 0, hairVel: 0,
+  frontAngle: 0, frontVel: 0,
+};
+
+const PIVOT = {
+  neck: { x: 0.50, y: 0.25 },
+  ponytail: { x: 0.54, y: 0.14 },
+  frontHair: { x: 0.50, y: 0.14 },
+};
+
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+const safeNum = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
+const safeLerp = (cur, target, t) => {
+  const c = safeNum(cur, 0);
+  const g = safeNum(target, c);
+  return c + (g - c) * t;
+};
+
+let faceLandmarker = null;
+let lastVideoTime = -1;
+let lastDetectTs = 0;
+const DETECT_INTERVAL = 1000 / 30;
+
+async function initMediaPipe() {
+  hud.textContent = "얼굴 인식 모델 로딩 중...";
+  const vision = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+  );
+  const modelUrl =
+    "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+
+  // 안드로이드 인앱 브라우저(카카오톡 등) WebGL NaN 버그 방지를 위해 CPU(WASM) 우선 사용
+  faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+    baseOptions: { modelAssetPath: modelUrl, delegate: "CPU" },
+    runningMode: "VIDEO",
+    numFaces: 1,
+    outputFaceBlendshapes: true,
+    outputFacialTransformationMatrixes: true,
+  });
+  hud.textContent = "모델 준비 완료 · 카메라 시작을 누르세요";
+}
+
+async function startCamera() {
+  if (state.starting || state.running) return;
+  state.starting = true;
+  btnStart.textContent = "연결 중...";
+  try {
+    if (!faceLandmarker) await initMediaPipe();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    state.running = true;
+    btnStart.textContent = "실행 중";
+  } catch (err) {
+    btnStart.textContent = "카메라 시작";
+    hud.textContent = "카메라 오류 (HTTPS/권한 확인): " + err.message;
+  } finally {
+    state.starting = false;
+  }
+}
+
+btnStart.addEventListener("click", startCamera);
+
+btnView.addEventListener("click", () => {
+  state.viewMode = state.viewMode === "bust" ? "full" : "bust";
+  btnView.textContent = state.viewMode === "bust" ? "상반신" : "전신";
+});
+
+btnBg.addEventListener("click", () => {
+  bgIndex = (bgIndex + 1) % BG_THEMES.length;
+  btnBg.textContent = "배경: " + BG_THEMES[bgIndex].name;
+});
+
+btnCam.addEventListener("click", () => {
+  const hidden = video.style.display === "none";
+  video.style.display = hidden ? "block" : "none";
+  btnCam.textContent = hidden ? "셀카창 숨김" : "셀카창 보기";
+});
+
+// --- 4. 트래킹 추출 (4x4 포즈 행렬 우선 + 랜드마크 보조 + NaN 완전 차단) ---
+function extractPose(res) {
+  // 1) MediaPipe 공식 4x4 변환 행렬 우선 사용
+  const mat = res.facialTransformationMatrixes?.[0]?.data;
+  if (mat && mat.length >= 16) {
+    const m00 = mat[0], m01 = mat[1], m02 = mat[2];
+    const m10 = mat[4], m11 = mat[5], m12 = mat[6];
+    const m20 = mat[8], m21 = mat[9], m22 = mat[10];
+    if ([m00, m01, m02, m10, m11, m12, m20, m21, m22].every(Number.isFinite)) {
+      const pitch = Math.atan2(-m21, Math.hypot(m20, m22));
+      const yaw = Math.atan2(m20, m22);
+      const roll = Math.atan2(m10, m00);
+      if (Number.isFinite(pitch) && Number.isFinite(yaw) && Number.isFinite(roll)) {
+        return {
+          roll: clamp(-roll, -0.55, 0.55),
+          yaw: clamp(-yaw, -0.6, 0.6),
+          pitch: clamp(pitch, -0.45, 0.45),
+        };
+      }
+    }
+  }
+
+  // 2) 랜드마크 기반 폴백
+  const lm = res.faceLandmarks?.[0];
+  if (lm && lm.length > 263) {
+    const nose = lm[1], eyeL = lm[33], eyeR = lm[263], top = lm[10], chin = lm[152];
+    const coords = [nose?.x, nose?.y, eyeL?.x, eyeL?.y, eyeR?.x, eyeR?.y, top?.x, top?.y, chin?.x, chin?.y];
+    if (coords.every(Number.isFinite)) {
+      const dx = eyeR.x - eyeL.x;
+      const dy = eyeR.y - eyeL.y;
+      const fw = Math.max(Math.hypot(dx, dy), 0.01);
+      const fh = Math.max(Math.hypot(chin.x - top.x, chin.y - top.y), 0.01);
+      return {
+        roll: clamp(-Math.atan2(dy, dx), -0.55, 0.55),
+        yaw: clamp(-((nose.x - (eyeL.x + eyeR.x) * 0.5) / fw) * 1.4, -0.6, 0.6),
+        pitch: clamp(((nose.y - (top.y + chin.y) * 0.5) / fh) * 1.2, -0.45, 0.45),
+      };
+    }
+  }
+  return null;
+}
+
+function updateTracking(now) {
+  if (!state.running || !faceLandmarker) return;
+  if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return;
+  if (now - lastDetectTs < DETECT_INTERVAL) return;
+  if (video.currentTime === lastVideoTime) return;
+
+  lastDetectTs = now;
+  lastVideoTime = video.currentTime;
+
+  let res;
+  try {
+    res = faceLandmarker.detectForVideo(video, now);
+  } catch {
+    return;
+  }
+
+  const pose = extractPose(res);
+  state.faceDetected = Boolean(pose || res.faceBlendshapes?.length);
+
+  if (pose) {
+    const smooth = 0.35;
+    state.roll = safeLerp(state.roll, pose.roll, smooth);
+    state.yaw = safeLerp(state.yaw, pose.yaw, smooth);
+    state.pitch = safeLerp(state.pitch, pose.pitch, smooth);
+  }
+
+  if (res.faceBlendshapes?.length) {
+    const map = Object.fromEntries(
+      res.faceBlendshapes[0].categories.map((c) => [c.categoryName, safeNum(c.score, 0)])
+    );
+    const s = 0.45;
+    state.blinkL = safeLerp(state.blinkL, map.eyeBlinkLeft ?? 0, s);
+    state.blinkR = safeLerp(state.blinkR, map.eyeBlinkRight ?? 0, s);
+    state.jaw = safeLerp(state.jaw, map.jawOpen ?? 0, s);
+    state.smile = safeLerp(state.smile, ((map.mouthSmileLeft ?? 0) + (map.mouthSmileRight ?? 0)) * 0.5, s);
+  }
+}
+
+// --- 5. 스프링 물리 + 캔버스 렌더링 ---
+function stepPhysics() {
+  const targetHair = -safeNum(state.roll) * 0.9 - safeNum(state.yaw) * 0.6;
+  state.hairVel = safeNum(state.hairVel) + (targetHair - safeNum(state.hairAngle)) * 0.10;
+  state.hairVel *= 0.80;
+  state.hairAngle = safeNum(state.hairAngle) + state.hairVel;
+
+  const targetFront = -safeNum(state.roll) * 0.35;
+  state.frontVel = safeNum(state.frontVel) + (targetFront - safeNum(state.frontAngle)) * 0.16;
+  state.frontVel *= 0.76;
+  state.frontAngle = safeNum(state.frontAngle) + state.frontVel;
+}
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = window.innerWidth * dpr;
+  canvas.height = window.innerHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+resize();
+
+function drawPart(img, w, h, px, py, rot = 0, ox = 0, oy = 0) {
+  if (!img) return;
+  ctx.save();
+  ctx.translate(safeNum(px + ox), safeNum(py + oy));
+  ctx.rotate(safeNum(rot));
+  ctx.drawImage(img, -px, -py, w, h);
+  ctx.restore();
+}
+
+function drawPartsCharacter(w, h, breath) {
+  const neckX = w * PIVOT.neck.x, neckY = h * PIVOT.neck.y;
+  const headShiftX = safeNum(state.yaw) * w * 0.03;
+  const headShiftY = safeNum(state.pitch) * h * 0.02 + breath * 4;
+
+  drawPart(
+    parts.ponytail, w, h, w * PIVOT.ponytail.x, h * PIVOT.ponytail.y,
+    safeNum(state.roll) * 0.7 + safeNum(state.hairAngle), headShiftX * 0.8, headShiftY
+  );
+
+  ctx.save();
+  ctx.translate(w * 0.5, h * 0.9);
+  ctx.rotate(safeNum(state.roll) * 0.12);
+  ctx.scale(1 + breath * 0.006, 1 - breath * 0.01);
+  ctx.drawImage(parts.body, -w * 0.5, -h * 0.9, w, h);
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(neckX + headShiftX, neckY + headShiftY);
+  ctx.rotate(safeNum(state.roll) * 0.85);
+  ctx.translate(-neckX, -neckY);
+
+  if (parts.headBase) ctx.drawImage(parts.headBase, 0, 0, w, h);
+
+  const blink = (safeNum(state.blinkL) + safeNum(state.blinkR)) * 0.5;
+  const eyeImg = blink > 0.55 ? (parts.eyesClosed || parts.eyesOpen)
+               : blink > 0.28 ? (parts.eyesHalf || parts.eyesOpen)
+               : parts.eyesOpen;
+  if (eyeImg) ctx.drawImage(eyeImg, safeNum(state.yaw) * 4, safeNum(state.pitch) * 3, w, h);
+
+  const mouthImg = safeNum(state.jaw) > 0.35 ? (parts.mouthOpen || parts.mouthClosed)
+                 : safeNum(state.jaw) > 0.12 ? (parts.mouthSmall || parts.mouthClosed)
+                 : parts.mouthClosed;
+  if (mouthImg) ctx.drawImage(mouthImg, safeNum(state.yaw) * 2, safeNum(state.pitch) * 2, w, h);
+
+  drawPart(parts.hairFront, w, h, w * PIVOT.frontHair.x, h * PIVOT.frontHair.y, safeNum(state.frontAngle));
+  ctx.restore();
+}
+
+function drawDummyAvatar(cx, cy, breath) {
+  ctx.save();
+  ctx.translate(cx + safeNum(state.yaw) * 40, cy + safeNum(state.pitch) * 30 + breath * 5);
+  ctx.rotate(safeNum(state.roll) * 0.85);
+
+  ctx.save();
+  ctx.translate(45, -75);
+  ctx.rotate(safeNum(state.hairAngle));
+  ctx.fillStyle = "#e6c28b";
+  ctx.beginPath(); ctx.ellipse(25, 50, 28, 70, -0.25, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  ctx.fillStyle = "#ffe3cf";
+  ctx.beginPath(); ctx.arc(0, 0, 82, 0, Math.PI * 2); ctx.fill();
+
+  const blinkL = clamp(1 - safeNum(state.blinkL) * 1.4, 0.08, 1);
+  const blinkR = clamp(1 - safeNum(state.blinkR) * 1.4, 0.08, 1);
+  ctx.fillStyle = "#5c3b1e";
+  ctx.save(); ctx.translate(-30, -8); ctx.scale(1, blinkL);
+  ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  ctx.save(); ctx.translate(30, -8); ctx.scale(1, blinkR);
+  ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+
+  const openH = 4 + safeNum(state.jaw) * 34;
+  ctx.fillStyle = "#c95b6b";
+  ctx.beginPath(); ctx.ellipse(0, 36, 16 + safeNum(state.smile) * 10, openH, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawSparkles() {
+  for (let i = sparkles.length - 1; i >= 0; i--) {
+    const p = sparkles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.08;
+    p.life -= 0.03;
+    if (p.life <= 0) {
+      sparkles.splice(i, 1);
+      continue;
+    }
+    ctx.save();
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function render(now) {
+  updateTracking(now);
+  stepPhysics();
+
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const theme = BG_THEMES[bgIndex];
+  const grad = ctx.createLinearGradient(0, 0, 0, vh);
+  grad.addColorStop(0, theme.top);
+  grad.addColorStop(1, theme.bottom);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, vw, vh);
+
+  const breath = Math.sin(now * 0.0025);
+
+  if (hasAssetParts) {
+    const base = parts.body;
+    const ratio = base.naturalWidth / base.naturalHeight;
+    const isBust = state.viewMode === "bust";
+    const drawH = isBust ? vh * 1.9 : vh * 0.94;
+    const drawW = drawH * ratio;
+    const dx = (vw - drawW) * 0.5;
+    const dy = isBust ? vh * 0.02 : (vh - drawH) * 0.5;
+    ctx.save();
+    ctx.translate(dx, dy);
+    drawPartsCharacter(drawW, drawH, breath);
+    ctx.restore();
+  } else if (singlePreviewImg) {
+    const ratio = singlePreviewImg.naturalWidth / singlePreviewImg.naturalHeight;
+    const isBust = state.viewMode === "bust";
+    const drawH = isBust ? vh * 1.9 : vh * 0.94;
+    const drawW = drawH * ratio;
+    const tx = vw * 0.5 + safeNum(state.yaw) * 32;
+    const ty = (isBust ? vh * 0.02 : (vh - drawH) * 0.5) + drawH * 0.5 + safeNum(state.pitch) * 18 + breath * 4;
+    ctx.save();
+    ctx.translate(tx, ty);
+    ctx.rotate(safeNum(state.roll) * 0.35);
+    ctx.drawImage(singlePreviewImg, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+    ctx.restore();
+  } else {
+    drawDummyAvatar(vw * 0.5, vh * 0.45, breath);
+  }
+
+  drawSparkles();
+
+  const modeLabel = hasAssetParts
+    ? "파츠 구동"
+    : singlePreviewImg
+      ? "임시 1장 (고개만 연동 · 눈/입은 파츠 분리 필요)"
+      : "더미 테스트 (눈/입/고개 전체 연동)";
+
+  hud.textContent =
+    `모드: ${modeLabel}\n` +
+    `고개 Roll:${(safeNum(state.roll) * 57.3).toFixed(0)}° Yaw:${safeNum(state.yaw).toFixed(2)} Pitch:${safeNum(state.pitch).toFixed(2)}\n` +
+    `눈 L:${safeNum(state.blinkL).toFixed(2)} R:${safeNum(state.blinkR).toFixed(2)} | 입:${safeNum(state.jaw).toFixed(2)}`;
+
+  requestAnimationFrame(render);
+}
+
+initMediaPipe().catch((e) => { hud.textContent = "모델 로드 실패: " + e.message; });
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
