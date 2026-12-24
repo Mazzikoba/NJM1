@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>Live 2D WebGL Precision Engine v5</title>
+<title>Live 2D WebGL Studio Engine v6 (47 PNG)</title>
 <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -11,33 +11,37 @@
   <canvas id="glStage"></canvas>
   <canvas id="fxStage"></canvas>
   <video id="cam" autoplay playsinline muted></video>
-  <div id="hud">v5 엔진 초기화 중...</div>
+  <div id="hud">v6 고화질 47파츠 엔진 초기화 중...</div>
 
   <div id="panel" class="panel hidden">
     <div class="panel-header">
-      <span>정밀 감도 · 센서 설정</span>
+      <span>v6 정밀 감도 · 표정 테스트</span>
       <button id="btnPanelClose" class="mini">닫기</button>
     </div>
     <div class="slider-row">
-      <label>얼굴 움직임 폭 <b id="valHead">1.30x</b></label>
-      <input id="slHead" type="range" min="0.6" max="2.0" step="0.05" value="1.30" />
+      <label>얼굴 움직임 폭 <b id="valHead">1.00x</b></label>
+      <input id="slHead" type="range" min="0.5" max="1.6" step="0.05" value="1.00" />
     </div>
     <div class="slider-row">
-      <label>깜빡임 민감도 <b id="valBlink">1.25x</b></label>
-      <input id="slBlink" type="range" min="0.7" max="1.9" step="0.05" value="1.25" />
+      <label>깜빡임 민감도 <b id="valBlink">1.00x</b></label>
+      <input id="slBlink" type="range" min="0.6" max="1.8" step="0.05" value="1.00" />
     </div>
     <div class="slider-row">
-      <label>입 · 혀 민감도 <b id="valMouth">1.20x</b></label>
-      <input id="slMouth" type="range" min="0.7" max="1.9" step="0.05" value="1.20" />
+      <label>입 · 혀 민감도 <b id="valMouth">1.00x</b></label>
+      <input id="slMouth" type="range" min="0.6" max="1.8" step="0.05" value="1.00" />
     </div>
     <div class="slider-row">
-      <label>머리 · 가슴 물리 <b id="valPhys">1.15x</b></label>
-      <input id="slPhys" type="range" min="0.4" max="2.0" step="0.05" value="1.15" />
+      <label>머리 · 가슴 물리 <b id="valPhys">1.00x</b></label>
+      <input id="slPhys" type="range" min="0.4" max="1.8" step="0.05" value="1.00" />
     </div>
     <div class="panel-actions">
       <button id="btnMic" class="mini">마이크 보조: OFF</button>
-      <button id="btnTestTongue" class="mini">메롱 테스트</button>
-      <button id="btnTestWink" class="mini">윙크 테스트</button>
+      <button id="btnTestBlep" class="mini">살짝 메롱</button>
+      <button id="btnTestMerong" class="mini">큰 메롱</button>
+      <button id="btnTestWink" class="mini">윙크</button>
+      <button id="btnTestSmile" class="mini">눈웃음</button>
+      <button id="btnTestCat" class="mini">고양이입</button>
+      <button id="btnCycleMouth" class="mini">입 16종 순환</button>
       <button id="btnResetSliders" class="mini">기본값</button>
     </div>
   </div>

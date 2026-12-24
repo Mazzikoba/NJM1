@@ -23,8 +23,12 @@ const btnCam = document.getElementById("btnCam");
 const panel = document.getElementById("panel");
 const btnPanelClose = document.getElementById("btnPanelClose");
 const btnMic = document.getElementById("btnMic");
-const btnTestTongue = document.getElementById("btnTestTongue");
+const btnTestBlep = document.getElementById("btnTestBlep");
+const btnTestMerong = document.getElementById("btnTestMerong");
 const btnTestWink = document.getElementById("btnTestWink");
+const btnTestSmile = document.getElementById("btnTestSmile");
+const btnTestCat = document.getElementById("btnTestCat");
+const btnCycleMouth = document.getElementById("btnCycleMouth");
 const btnResetSliders = document.getElementById("btnResetSliders");
 
 const slHead = document.getElementById("slHead");
@@ -50,10 +54,10 @@ const gauss2D = (u, v, cu, cv, ru, rv) => {
 };
 
 // =========================================================
-// 1. One-Euro 적응형 필터 + 눈 깜빡임 전용 비대칭 고속 필터
+// 1. One-Euro 적응형 필터 + 고속 비대칭 눈 깜빡임 필터
 // =========================================================
 class OneEuroFilter {
-  constructor(minCutoff = 1.8, beta = 0.12, dCutoff = 1.0) {
+  constructor(minCutoff = 1.6, beta = 0.09, dCutoff = 1.0) {
     this.minCutoff = minCutoff;
     this.beta = beta;
     this.dCutoff = dCutoff;
@@ -86,12 +90,11 @@ class OneEuroFilter {
   }
 }
 
-// 빠른 깜빡임 피크를 절대 깎지 않는 비대칭 감쇠 필터 (닫힘 초고속 / 열림 부드러움)
 class FastBlinkFilter {
   constructor() { this.val = 0; }
   step(target, dt) {
     const x = clamp(safeNum(target, 0), 0, 1);
-    const rate = x > this.val ? 42.0 : 20.0;
+    const rate = x > this.val ? 46.0 : 22.0;
     const a = 1.0 - Math.exp(-rate * clamp(dt, 0.004, 0.05));
     this.val += (x - this.val) * a;
     return this.val;
@@ -99,51 +102,77 @@ class FastBlinkFilter {
 }
 
 // =========================================================
-// 2. 고해상도 무손실 에셋 메타데이터 (1024x2240)
-//    - 속눈썹/눈썹은 아티팩트 0% 통합 벡터 모핑으로 대체
+// 2. 47종 고화질 PNG 에셋 매니페스트 (코드 도형 그리기 0%)
 // =========================================================
 const TEX_W = 1024;
 const TEX_H = 2240;
 
-const ASSET_SPEC = {
-  baseBody:   { file: "./assets/base_body.png",    x: 0,   y: 0,   w: 1024, h: 2240 },
-  blush:      { file: "./assets/blush.png",        x: 408, y: 358, w: 208,  h: 56 },
-  eyeLSclera: { file: "./assets/eye_l_sclera.png", x: 410, y: 320, w: 82,   h: 54 },
-  eyeRSclera: { file: "./assets/eye_r_sclera.png", x: 532, y: 320, w: 82,   h: 54 },
-  eyeLIris:   { file: "./assets/eye_l_iris.png",   x: 410, y: 320, w: 82,   h: 54 },
-  eyeRIris:   { file: "./assets/eye_r_iris.png",   x: 532, y: 320, w: 82,   h: 54 },
-};
+const MOUTH_KEYS = [
+  "m00_smile",   "m01_smile_wide", "m02_neutral", "m03_pout",
+  "m04_a_small", "m05_a_wide",     "m06_e",       "m07_i",
+  "m08_o",       "m09_u",          "m10_laugh",   "m11_gasp",
+  "m12_cat",     "m13_smirk",      "m14_blep",    "m15_merong",
+];
 
+const EYE_STATES = ["0_open", "1_wide", "2_half", "3_closed", "4_smile"];
+const BROW_STATES = ["0_neutral", "1_surprise", "2_angry", "3_sad", "4_focus"];
+
+const ASSET_FILES = {
+  baseBody: "./assets/base_body.png",
+  eyeLSclera: "./assets/eye_l_sclera.png",
+  eyeRSclera: "./assets/eye_r_sclera.png",
+  eyeLIris: "./assets/eye_l_iris.png",
+  eyeRIris: "./assets/eye_r_iris.png",
+  eyeHlNormal: "./assets/eye_hl_normal.png",
+  eyeHlSparkle: "./assets/eye_hl_sparkle.png",
+  fxBlushBase: "./assets/fx_blush_base.png",
+  fxBlushShy: "./assets/fx_blush_shy.png",
+  fxFurrow: "./assets/fx_furrow.png",
+  fxSparkle: "./assets/fx_sparkle.png",
+};
+for (const s of EYE_STATES) {
+  ASSET_FILES["eye_l_" + s] = `./assets/eye_l_${s}.png`;
+  ASSET_FILES["eye_r_" + s] = `./assets/eye_r_${s}.png`;
+}
+for (const s of BROW_STATES) {
+  ASSET_FILES["brow_l_" + s] = `./assets/brow_l_${s}.png`;
+  ASSET_FILES["brow_r_" + s] = `./assets/brow_r_${s}.png`;
+}
+for (const k of MOUTH_KEYS) {
+  ASSET_FILES[k] = `./assets/${k}.png`;
+}
+
+// 원본 1024x2240 얼굴 정밀 앵커 좌표
 const FACE_PT = {
-  eyeL:  { cx: 454.0, cy: 349.5, rx: 26.5, ry: 15.2 },
-  eyeR:  { cx: 569.0, cy: 349.0, rx: 26.5, ry: 15.2 },
-  browL: { cx: 456.0, cy: 306.0 },
-  browR: { cx: 566.0, cy: 306.0 },
-  nose:  { cx: 511.5, cy: 379.0 },
-  blush: { cx: 512.0, cy: 386.0 },
-  mouth: { cx: 511.0, cy: 422.5 },
+  eyeL:   { cx: 452.0, cy: 349.5, rx: 25.8, ry: 15.0, sclX: 410, sclY: 320, sclW: 82, sclH: 54 },
+  eyeR:   { cx: 571.0, cy: 349.0, rx: 25.8, ry: 15.0, sclX: 532, sclY: 320, sclW: 82, sclH: 54 },
+  browL:  { cx: 454.0, cy: 306.0 },
+  browR:  { cx: 567.0, cy: 306.0 },
+  blush:  { cx: 511.0, cy: 384.0 },
+  furrow: { cx: 511.0, cy: 315.0 },
+  mouth:  { cx: 511.0, cy: 422.0 },
+  headFx: { cx: 511.0, cy: 330.0 },
 };
 
 const imgs = {};
-const totalAssets = Object.keys(ASSET_SPEC).length;
+const totalAssets = Object.keys(ASSET_FILES).length;
 let loadedAssets = 0;
 let failedAssets = [];
 let baseReady = false;
 
 // =========================================================
-// 3. 고밀도 WebGL 연속 메쉬 (56x84 = 4,704 쿼드 / 9,408 삼각형)
+// 3. WebGL 1.0 연속 메쉬 렌더러 (52x78 = 4,056 쿼드 / 8,112 삼각형)
 // =========================================================
 const gl = glCanvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: true })
         || glCanvas.getContext("experimental-webgl", { alpha: true, premultipliedAlpha: true, antialias: true });
 
-const GRID_X = 56;
-const GRID_Y = 84;
+const GRID_X = 52;
+const GRID_Y = 78;
 const NUM_VERTS = (GRID_X + 1) * (GRID_Y + 1);
 const uvBase = new Float32Array(NUM_VERTS * 2);
 const posBuf = new Float32Array(NUM_VERTS * 2);
 const indices = new Uint16Array(GRID_X * GRID_Y * 6);
 
-// 정점별 가중치 프리컴퓨트
 const wHeadArr    = new Float32Array(NUM_VERTS);
 const wNeckArr    = new Float32Array(NUM_VERTS);
 const wUpperArr   = new Float32Array(NUM_VERTS);
@@ -165,26 +194,25 @@ const wCheekLArr  = new Float32Array(NUM_VERTS);
 const wCheekRArr  = new Float32Array(NUM_VERTS);
 
 function computeWeights(u, v) {
-  // 1) 전신 무게중심 이동 (발 고정 v > 0.90)
+  // 1) 전신 무게중심 이동 (발 고정) & 상체 상단 추종
   const wBody = smoothstep(0.92, 0.24, v);
-  // 상체 상단 추종 (고개 크게 돌릴 때 어깨·쇄골·상체 부드럽게 따라감)
-  const wUpper = smoothstep(0.56, 0.24, v);
+  const wUpper = smoothstep(0.56, 0.25, v);
 
-  // 2) 머리 회전 마스크 + 목 중간 추종 마스크 (찢어짐 없이 큰 각도 지원)
-  const wHeadV = smoothstep(0.256, 0.210, v);
-  const wHeadX = 1.0 - smoothstep(0.19, 0.36, Math.abs(u - 0.50));
-  const wHead = clamp(wHeadV * (0.50 + 0.50 * wHeadX), 0, 1);
-  const wNeck = smoothstep(0.295, 0.232, v) * (1.0 - smoothstep(0.14, 0.28, Math.abs(u - 0.50)));
+  // 2) 머리 강체 회전 마스크 (얼굴 전체가 균일하게 회전해 눈/턱 찌그러짐 0%!)
+  const wHeadV = smoothstep(0.254, 0.214, v);
+  const wHeadX = 1.0 - smoothstep(0.20, 0.36, Math.abs(u - 0.50));
+  const wHead = clamp(wHeadV * (0.55 + 0.45 * wHeadX), 0, 1);
+  const wNeck = smoothstep(0.292, 0.232, v) * (1.0 - smoothstep(0.14, 0.28, Math.abs(u - 0.50)));
 
-  // 3) 얼굴 2.5D 구면 투영 마스크 (이마~턱 전체를 넓고 부드럽게 포함)
-  const wFace = gauss2D(u, v, 0.500, 0.165, 0.135, 0.064);
+  // 3) 얼굴 2.5D 평행 시차 마스크 (부드러운 평탄 영역 -> 눈 수평 깨짐 방지)
+  const wFace = gauss2D(u, v, 0.500, 0.163, 0.138, 0.062);
 
-  // 4) 하관·턱(Jaw) 메쉬 마스크 (입 크게 벌리면 턱선 자체가 아래로 내려감!)
-  const wJaw = gauss2D(u, v, 0.500, 0.205, 0.088, 0.028) * smoothstep(0.172, 0.195, v) * smoothstep(0.242, 0.218, v);
+  // 4) 미세 턱선 연동 (최대 3~4px 안전한 범위로만)
+  const wJaw = gauss2D(u, v, 0.500, 0.206, 0.082, 0.024) * smoothstep(0.180, 0.198, v) * smoothstep(0.238, 0.218, v);
 
-  // 5) 양 볼 (볼 부풀리기 + 웃을 때 볼 올라감)
-  const wCheekL = gauss2D(u, v, 0.434, 0.174, 0.042, 0.026);
-  const wCheekR = gauss2D(u, v, 0.566, 0.174, 0.042, 0.026);
+  // 5) 볼 부풀리기
+  const wCheekL = gauss2D(u, v, 0.432, 0.174, 0.036, 0.022);
+  const wCheekR = gauss2D(u, v, 0.568, 0.174, 0.036, 0.022);
 
   // 6) 포니테일 (우측 어깨/팔 보호)
   const ponyRight = smoothstep(0.575, 0.655, u) * smoothstep(0.398, 0.308, v) * smoothstep(0.045, 0.105, v);
@@ -195,7 +223,7 @@ function computeWeights(u, v) {
   // 7) 좌/우 긴 옆머리 & 앞머리
   const wSideL = gauss2D(u, v, 0.362, 0.260, 0.042, 0.068) * smoothstep(0.17, 0.22, v);
   const wSideR = gauss2D(u, v, 0.636, 0.255, 0.042, 0.065) * smoothstep(0.17, 0.22, v);
-  const wBangs = gauss2D(u, v, 0.500, 0.115, 0.115, 0.040);
+  const wBangs = gauss2D(u, v, 0.500, 0.115, 0.112, 0.038);
 
   // 8) 양팔
   const armLOuter = 1.0 - smoothstep(0.315, 0.368, u);
@@ -204,7 +232,7 @@ function computeWeights(u, v) {
   const wArmL = armLOuter * armBandV;
   const wArmR = armROuter * armBandV * (1.0 - wPony * 0.85);
 
-  // 9) 가슴 탄성 & 호흡 팽창 & 넥타이
+  // 9) 가슴 탄성 & 호흡 & 넥타이
   const wBustL = gauss2D(u, v, 0.422, 0.354, 0.072, 0.044);
   const wBustR = gauss2D(u, v, 0.578, 0.354, 0.072, 0.044);
   const wChest = gauss2D(u, v, 0.500, 0.365, 0.170, 0.095);
@@ -331,7 +359,8 @@ function uploadBaseTexture(img) {
 
 const hasWebGL = initWebGL();
 
-Object.entries(ASSET_SPEC).forEach(([k, spec]) => {
+// 47개 고화질 PNG 비동기 일괄 로드
+Object.entries(ASSET_FILES).forEach(([k, path]) => {
   const img = new Image();
   let done = false;
   const finish = (ok) => {
@@ -346,23 +375,23 @@ Object.entries(ASSET_SPEC).forEach(([k, spec]) => {
       }
     } else {
       imgs[k] = null;
-      failedAssets.push(spec.file);
+      failedAssets.push(path);
     }
   };
   img.onload = () => finish(true);
   img.onerror = () => finish(false);
-  img.src = spec.file;
+  img.src = path;
   if (img.complete && img.naturalWidth > 0) finish(true);
 });
 
 // =========================================================
-// 4. 감도 설정 · 영점 보정 · 52 Blendshape + EAR 하이브리드 상태
+// 4. 감도 설정 (기본 1.00x 무왜곡 안전 기준) · 영점 보정 · 상태
 // =========================================================
 const cfg = {
-  headScale: 1.30,
-  blinkSens: 1.25,
-  mouthSens: 1.20,
-  physScale: 1.15,
+  headScale: 1.00,
+  blinkSens: 1.00,
+  mouthSens: 1.00,
+  physScale: 1.00,
 };
 
 function syncSliders() {
@@ -377,16 +406,16 @@ function syncSliders() {
 }
 [slHead, slBlink, slMouth, slPhys].forEach(el => el.addEventListener("input", syncSliders));
 btnResetSliders.addEventListener("click", () => {
-  slHead.value = "1.30"; slBlink.value = "1.25"; slMouth.value = "1.20"; slPhys.value = "1.15";
+  slHead.value = "1.00"; slBlink.value = "1.00"; slMouth.value = "1.00"; slPhys.value = "1.00";
   syncSliders();
 });
 syncSliders();
 
-// 정면 영점(캘리브레이션) 및 EAR 자동 기준선
+// 정면 영점 보정 + 개인 열린 눈 기준선 자동 보정 (안경 착용자 대응)
 const calib = {
   roll: 0, yaw: 0, pitch: 0, posX: 0, posY: 0, posZ: 0,
-  earOpenL: 0.29, earOpenR: 0.29,
   rawRoll: 0, rawYaw: 0, rawPitch: 0, rawPosX: 0, rawPosY: 0, rawPosZ: 0,
+  blinkBaseL: 0.06, blinkBaseR: 0.06,
   autoDone: false,
   stableFrames: 0,
 };
@@ -405,41 +434,38 @@ function calibrateNow() {
 btnCalib.addEventListener("click", calibrateNow);
 
 const filters = {
-  roll: new OneEuroFilter(2.0, 0.14),
-  yaw: new OneEuroFilter(2.0, 0.14),
-  pitch: new OneEuroFilter(2.0, 0.14),
-  posX: new OneEuroFilter(1.6, 0.08),
-  posY: new OneEuroFilter(1.6, 0.08),
-  posZ: new OneEuroFilter(1.3, 0.06),
-  wideL: new OneEuroFilter(2.8, 0.15),
-  wideR: new OneEuroFilter(2.8, 0.15),
-  squintL: new OneEuroFilter(2.5, 0.14),
-  squintR: new OneEuroFilter(2.5, 0.14),
-  cheekSqL: new OneEuroFilter(2.4, 0.12),
-  cheekSqR: new OneEuroFilter(2.4, 0.12),
-  gazeX: new OneEuroFilter(3.2, 0.22),
-  gazeY: new OneEuroFilter(3.2, 0.22),
-  browInner: new OneEuroFilter(2.6, 0.16),
-  browOutL: new OneEuroFilter(2.6, 0.16),
-  browOutR: new OneEuroFilter(2.6, 0.16),
-  browDownL: new OneEuroFilter(2.6, 0.16),
-  browDownR: new OneEuroFilter(2.6, 0.16),
-  noseSneer: new OneEuroFilter(2.4, 0.12),
-  jaw: new OneEuroFilter(5.0, 0.35),
-  jawX: new OneEuroFilter(3.0, 0.18),
-  smileL: new OneEuroFilter(3.2, 0.18),
-  smileR: new OneEuroFilter(3.2, 0.18),
-  frownL: new OneEuroFilter(2.6, 0.14),
-  frownR: new OneEuroFilter(2.6, 0.14),
-  funnel: new OneEuroFilter(3.8, 0.24),
-  pucker: new OneEuroFilter(3.8, 0.24),
-  stretchL: new OneEuroFilter(3.2, 0.18),
-  stretchR: new OneEuroFilter(3.2, 0.18),
-  mouthX: new OneEuroFilter(3.2, 0.18),
-  mouthPress: new OneEuroFilter(3.0, 0.15),
-  mouthShrug: new OneEuroFilter(2.8, 0.14),
-  tongue: new OneEuroFilter(4.2, 0.30),
-  cheekPuff: new OneEuroFilter(2.4, 0.12),
+  roll: new OneEuroFilter(1.7, 0.10),
+  yaw: new OneEuroFilter(1.7, 0.10),
+  pitch: new OneEuroFilter(1.7, 0.10),
+  posX: new OneEuroFilter(1.4, 0.06),
+  posY: new OneEuroFilter(1.4, 0.06),
+  posZ: new OneEuroFilter(1.1, 0.05),
+  wideL: new OneEuroFilter(2.5, 0.12),
+  wideR: new OneEuroFilter(2.5, 0.12),
+  squintL: new OneEuroFilter(2.2, 0.10),
+  squintR: new OneEuroFilter(2.2, 0.10),
+  cheekSqL: new OneEuroFilter(2.2, 0.10),
+  cheekSqR: new OneEuroFilter(2.2, 0.10),
+  gazeX: new OneEuroFilter(3.0, 0.20),
+  gazeY: new OneEuroFilter(3.0, 0.20),
+  browInner: new OneEuroFilter(2.4, 0.14),
+  browOutL: new OneEuroFilter(2.4, 0.14),
+  browOutR: new OneEuroFilter(2.4, 0.14),
+  browDownL: new OneEuroFilter(2.4, 0.14),
+  browDownR: new OneEuroFilter(2.4, 0.14),
+  jaw: new OneEuroFilter(4.8, 0.32),
+  smileL: new OneEuroFilter(3.0, 0.16),
+  smileR: new OneEuroFilter(3.0, 0.16),
+  frownL: new OneEuroFilter(2.5, 0.14),
+  frownR: new OneEuroFilter(2.5, 0.14),
+  funnel: new OneEuroFilter(3.5, 0.22),
+  pucker: new OneEuroFilter(3.5, 0.22),
+  stretchL: new OneEuroFilter(3.0, 0.16),
+  stretchR: new OneEuroFilter(3.0, 0.16),
+  mouthX: new OneEuroFilter(2.8, 0.15),
+  mouthPress: new OneEuroFilter(2.8, 0.14),
+  tongue: new OneEuroFilter(4.0, 0.26),
+  cheekPuff: new OneEuroFilter(2.2, 0.10),
 };
 
 const blinkFiltL = new FastBlinkFilter();
@@ -450,10 +476,19 @@ const track = {
   blinkL: 0, blinkR: 0, wideL: 0, wideR: 0, squintL: 0, squintR: 0,
   cheekSqL: 0, cheekSqR: 0, gazeX: 0, gazeY: 0,
   browInner: 0, browOutL: 0, browOutR: 0, browDownL: 0, browDownR: 0,
-  noseSneer: 0,
-  jaw: 0, jawX: 0, smileL: 0.22, smileR: 0.22, frownL: 0, frownR: 0,
+  jaw: 0, smileL: 0.22, smileR: 0.22, frownL: 0, frownR: 0,
   funnel: 0, pucker: 0, stretchL: 0, stretchR: 0, mouthX: 0,
-  mouthPress: 0, mouthShrug: 0, tongue: 0, cheekPuff: 0,
+  mouthPress: 0, tongue: 0, cheekPuff: 0,
+};
+
+// 부드러운 입 16종 크로스페이드 상태
+const mouthBlend = {
+  cur: "m00_smile",
+  prev: "m00_smile",
+  t: 1.0,
+  lastSwitchMs: 0,
+  cycleIdx: -1,
+  cycleUntil: 0,
 };
 
 function makeSpring(stiff, damp) { return { x: 0, v: 0, stiff, damp }; }
@@ -467,8 +502,8 @@ function stepSpring(sp, target, dt) {
 const phys = {
   pony1: makeSpring(34, 0.85),
   pony2: makeSpring(22, 0.82),
-  sideL: makeSpring(38, 0.82),
-  sideR: makeSpring(38, 0.82),
+  sideL: makeSpring(36, 0.82),
+  sideR: makeSpring(36, 0.82),
   bangsX: makeSpring(58, 0.78),
   bangsY: makeSpring(52, 0.76),
   bustY: makeSpring(48, 0.76),
@@ -477,13 +512,17 @@ const phys = {
   armL: makeSpring(20, 0.84),
   armR: makeSpring(20, 0.84),
   bodyLean: makeSpring(16, 0.84),
-  irisBounce: makeSpring(92, 0.72),
+  hlLagX: makeSpring(75, 0.68), // 하이라이트 0.08초 지연 흔들림
+  hlLagY: makeSpring(75, 0.68),
   prevPosY: 0,
   prevRoll: 0,
   headPat: 0,
   cheekPoke: 0,
-  testTongue: 0,
+  testBlep: 0,
+  testMerong: 0,
   testWink: 0,
+  testSmile: 0,
+  testCat: 0,
   idleBlink: 0,
   nextBlinkAt: performance.now() + 2400,
 };
@@ -497,8 +536,6 @@ const ui = {
   cameraMsg: "",
   toast: "",
   toastUntil: 0,
-  delegateMode: "GPU",
-  lowLightBoost: false,
   fps: 0,
   dragActive: false,
   dragX: 0,
@@ -513,19 +550,26 @@ const BG_THEMES = [
   { name: "파스텔", top: "#fff0f6", bottom: "#eaf2ff" },
   { name: "스튜디오", top: "#2d3250", bottom: "#161926" },
 ];
-const particles = [];
 
 btnSettings.addEventListener("click", () => panel.classList.toggle("hidden"));
 btnPanelClose.addEventListener("click", () => panel.classList.add("hidden"));
-btnTestTongue.addEventListener("click", () => { phys.testTongue = 2.2; });
-btnTestWink.addEventListener("click", () => { phys.testWink = 1.6; });
+btnTestBlep.addEventListener("click", () => { phys.testBlep = 2.0; phys.testMerong = 0; });
+btnTestMerong.addEventListener("click", () => { phys.testMerong = 2.2; phys.testBlep = 0; });
+btnTestWink.addEventListener("click", () => { phys.testWink = 1.8; });
+btnTestSmile.addEventListener("click", () => { phys.testSmile = 2.0; });
+btnTestCat.addEventListener("click", () => { phys.testCat = 2.2; });
+btnCycleMouth.addEventListener("click", () => {
+  mouthBlend.cycleIdx = (mouthBlend.cycleIdx + 1) % MOUTH_KEYS.length;
+  mouthBlend.cycleUntil = performance.now() + 2400;
+  ui.toast = `입 테스트 (${mouthBlend.cycleIdx + 1}/16): ${MOUTH_KEYS[mouthBlend.cycleIdx]}`;
+  ui.toastUntil = performance.now() + 2200;
+});
 
-// 선택적 마이크 보조 립싱크 (Web Audio API)
+// 선택적 마이크 보조 립싱크
 let audioCtx = null, micAnalyser = null, micData = null, micStream = null;
 async function toggleMic() {
   if (ui.micEnabled) {
-    ui.micEnabled = false;
-    ui.micLevel = 0;
+    ui.micEnabled = false; ui.micLevel = 0;
     if (micStream) micStream.getTracks().forEach(t => t.stop());
     micStream = null; micAnalyser = null;
     btnMic.textContent = "마이크 보조: OFF";
@@ -559,40 +603,27 @@ function sampleMicLevel() {
     sum += v * v;
   }
   const rms = Math.sqrt(sum / micData.length);
-  const norm = clamp((rms - 0.018) * 6.5, 0, 1);
-  ui.micLevel = lerp(ui.micLevel, norm, 0.35);
+  ui.micLevel = lerp(ui.micLevel, clamp((rms - 0.018) * 6.5, 0, 1), 0.35);
   return ui.micLevel;
 }
 
-// 터치/드래그 인터랙션
+// 터치/드래그 인터랙션 (반짝이 효과는 fx_sparkle.png 사용)
 glCanvas.addEventListener("pointerdown", (e) => {
   ui.dragActive = true;
   updatePointerTarget(e);
   const relY = e.clientY / window.innerHeight;
-  const isHead = relY < 0.38;
-  const isCheek = relY >= 0.38 && relY < 0.54;
-  if (isHead) phys.headPat = 1.0;
-  else if (isCheek) phys.cheekPoke = 1.0;
-  else {
-    phys.bustY.v += 2.8;
-    phys.bustX.v += (Math.random() - 0.5) * 2.0;
-    phys.armL.v += 1.5;
-    phys.armR.v -= 1.5;
+  if (relY < 0.38) {
+    phys.headPat = 1.0;
+  } else if (relY < 0.54) {
+    phys.cheekPoke = 1.0;
+  } else {
+    phys.bustY.v += 2.6;
+    phys.bustX.v += (Math.random() - 0.5) * 1.8;
+    phys.armL.v += 1.4;
+    phys.armR.v -= 1.4;
   }
-  phys.pony2.v += (Math.random() - 0.5) * 3.0;
-  phys.tie.v += (Math.random() - 0.5) * 2.2;
-
-  for (let i = 0; i < 8; i++) {
-    const a = (Math.PI * 2 * i) / 8 + Math.random() * 0.35;
-    const spd = 1.4 + Math.random() * 2.2;
-    particles.push({
-      x: e.clientX, y: e.clientY,
-      vx: Math.cos(a) * spd, vy: Math.sin(a) * spd - 1.4,
-      life: 1, size: 7 + Math.random() * 6,
-      heart: isHead && i % 2 === 0,
-      color: isHead ? "#ff77a8" : "#ffd166",
-    });
-  }
+  phys.pony2.v += (Math.random() - 0.5) * 2.8;
+  phys.tie.v += (Math.random() - 0.5) * 2.0;
 });
 
 function updatePointerTarget(e) {
@@ -604,7 +635,8 @@ window.addEventListener("pointerup", () => { ui.dragActive = false; });
 window.addEventListener("pointercancel", () => { ui.dragActive = false; });
 
 // =========================================================
-// 5. 확장형 6DoF 연속 메쉬 변형 (WebGL + 2D 표정 100% 동기화)
+// 5. 무왜곡 강체 얼굴 + 3단계 분산 6DoF 연속 메쉬 변형
+//    (v5의 눈 찢어짐/턱 늘어남 원인이던 비선형 원근식 0% 삭제!)
 // =========================================================
 const deformCtx = {
   roll: 0, yaw: 0, pitch: 0,
@@ -614,9 +646,8 @@ const deformCtx = {
   bangsX: 0, bangsY: 0,
   bustX: 0, bustY: 0,
   tie: 0, armL: 0, armR: 0,
-  jawOpen: 0, jawX: 0,
-  cheekPuff: 0, cheekSqL: 0, cheekSqR: 0,
-  headScale: 1.30, physScale: 1.15,
+  jawOpen: 0, cheekPuff: 0,
+  headScale: 1.0, physScale: 1.0,
 };
 
 function deformPoint(u, v, w) {
@@ -626,51 +657,50 @@ function deformPoint(u, v, w) {
   let x = u;
   let y = v;
 
-  const yaw = clamp(deformCtx.yaw * hs, -0.95, 0.95);
-  const pitch = clamp(deformCtx.pitch * hs, -0.78, 0.78);
-  const roll = clamp(deformCtx.roll * Math.min(1.35, hs), -0.72, 0.72);
+  // 안전 클램핑된 6DoF 회전값 (어떤 각도에서도 얼굴 원형 유지!)
+  const yaw   = clamp(deformCtx.yaw * hs, -0.68, 0.68);
+  const pitch = clamp(deformCtx.pitch * hs, -0.52, 0.52);
+  const roll  = clamp(deformCtx.roll * Math.min(1.20, hs), -0.52, 0.52);
 
-  // 1) 전신 무게중심 기울임 (발 고정) + 상체 회전 추종
+  // 1) 전신 무게중심 이동 + 상체 상단 추종 (가동 범위 분산)
   const bodyBend = w.wBody * w.wBody;
-  x += (deformCtx.lean * 0.048 + yaw * 0.016) * bodyBend;
-  y += Math.abs(deformCtx.lean) * 0.005 * bodyBend;
+  x += (deformCtx.lean * 0.044 + yaw * 0.018) * bodyBend;
+  y += Math.abs(deformCtx.lean) * 0.004 * bodyBend;
 
-  // 상체 상단(어깨/흉부) 미세 기울기 추종 (큰 고개 회전 시 자연스러움 극대화)
   if (w.wUpper > 0.002) {
-    const upperRot = (roll * 0.16 + deformCtx.lean * 0.08) * w.wUpper;
+    const upperRot = (roll * 0.14 + deformCtx.lean * 0.06) * w.wUpper;
     const dx = (x - 0.500) * aspect;
     const dy = (y - 0.560);
     const ca = Math.cos(upperRot), sa = Math.sin(upperRot);
     x = (dx * ca - dy * sa) / aspect + 0.500;
     y = (dx * sa + dy * ca) + 0.560;
-    // 고개 위아래 숙임 시 상체 상단 미세 추종
-    y += pitch * 0.009 * w.wUpper;
+    y += pitch * 0.011 * w.wUpper;
   }
 
   // 2) 호흡 (흉부 팽창 + 미세 상하)
   if (w.wChest > 0.002) {
     const b = deformCtx.breath;
-    x += (u - 0.50) * b * 0.018 * w.wChest;
-    y -= b * 0.0042 * w.wChest;
+    x += (u - 0.50) * b * 0.016 * w.wChest;
+    y -= b * 0.0038 * w.wChest;
   }
 
   // 3) 가슴 탄성 바운스
   const wBust = w.wBustL + w.wBustR;
   if (wBust > 0.002) {
-    y += deformCtx.bustY * 0.013 * ps * wBust;
-    x += deformCtx.bustX * 0.011 * ps * wBust;
-    x += (u - 0.50) * (-deformCtx.bustY * 0.028 * ps) * wBust;
+    y += deformCtx.bustY * 0.012 * ps * wBust;
+    x += deformCtx.bustX * 0.010 * ps * wBust;
+    x += (u - 0.50) * (-deformCtx.bustY * 0.024 * ps) * wBust;
   }
 
   // 4) 넥타이 출렁임
   if (w.wTie > 0.002) {
     const tFrac = clamp((v - 0.28) / 0.19, 0, 1);
-    x += deformCtx.tie * 0.032 * ps * tFrac * w.wTie;
+    x += deformCtx.tie * 0.028 * ps * tFrac * w.wTie;
   }
 
-  // 5) 양팔 어깨 피벗 연속 회전 (어깨 구멍 0%)
+  // 5) 양팔 연속 회전
   if (w.wArmL > 0.002) {
-    const aL = (deformCtx.armL * 0.11 * ps) - deformCtx.breath * 0.018;
+    const aL = (deformCtx.armL * 0.10 * ps) - deformCtx.breath * 0.018;
     const dx = (x - 0.340) * aspect;
     const dy = (y - 0.278);
     const ca = Math.cos(aL), sa = Math.sin(aL);
@@ -678,7 +708,7 @@ function deformPoint(u, v, w) {
     y += (((dx * sa + dy * ca) + 0.278) - y) * w.wArmL;
   }
   if (w.wArmR > 0.002) {
-    const aR = (deformCtx.armR * 0.11 * ps) + deformCtx.breath * 0.018;
+    const aR = (deformCtx.armR * 0.10 * ps) + deformCtx.breath * 0.018;
     const dx = (x - 0.660) * aspect;
     const dy = (y - 0.278);
     const ca = Math.cos(aR), sa = Math.sin(aR);
@@ -686,73 +716,59 @@ function deformPoint(u, v, w) {
     y += (((dx * sa + dy * ca) + 0.278) - y) * w.wArmR;
   }
 
-  // 6) 목 중간 추종 (어깨와 머리 사이 자연스러운 완충)
+  // 6) 목 중간 완충 추종
   if (w.wNeck > 0.002) {
-    x += yaw * 0.018 * w.wNeck;
-    y += pitch * 0.010 * w.wNeck;
+    x += yaw * 0.022 * w.wNeck;
+    y += pitch * 0.012 * w.wNeck;
   }
 
-  // 7) 머리 3D 회전 (대폭 확장된 Yaw / Pitch / Roll + 2.5D 구면 투영)
+  // 7) 머리 강체 회전 + 무왜곡 2.5D 시차 (눈 수평/턱 비율 100% 보존!)
   if (w.wHead > 0.002) {
-    const hRoll = roll * 0.78 * w.wHead;
+    const hRoll = roll * 0.72 * w.wHead;
     const dx = (x - 0.499) * aspect;
     const dy = (y - 0.238);
     const ca = Math.cos(hRoll), sa = Math.sin(hRoll);
     x = (dx * ca - dy * sa) / aspect + 0.499;
     y = (dx * sa + dy * ca) + 0.238;
 
-    // 대폭 확장된 2.5D 구면 시차: 얼굴 중앙은 크게 회전, 외곽 머리는 반대 시차로 3D 입체감!
+    // 머리 전체 평행 이동(안정적 가동 폭 확대) + 얼굴 2.5D 입체 시차
     const fW = w.wFace;
-    x += (yaw * 0.092 * fW - yaw * 0.024 * (1.0 - fW)) * w.wHead;
-    y += (pitch * 0.052 * fW - pitch * 0.012 * (1.0 - fW)) * w.wHead;
+    x += (yaw * 0.028 + yaw * 0.052 * fW - yaw * 0.014 * (1.0 - fW)) * w.wHead;
+    y += (pitch * 0.018 + pitch * 0.030 * fW - pitch * 0.008 * (1.0 - fW)) * w.wHead;
 
-    // 2.5D 원근 비대칭 압축 (좌우 회전 시 돌아간 쪽 뺨 축소, 상하 회전 시 이마/턱 원근)
-    const relX = (u - 0.499);
-    const relY = (v - 0.165);
-    x -= relX * Math.abs(yaw) * 0.18 * fW;
-    // 고개 숙일 때(pitch > 0) 이마 넓어지고 턱 좁아짐; 들 때 반대
-    x -= relX * relY * pitch * 1.45 * fW;
-    y -= relY * Math.abs(pitch) * 0.14 * fW;
-    // 고개 좌우 이동 시 미세 호(Arc)
-    y += Math.abs(yaw) * 0.005 * fW * w.wHead;
-    y -= deformCtx.breath * 0.0026 * w.wHead;
+    // 가벼운 수평 원근 압축만 적용 (비선형 relX*relY 왜곡 완전 배제!)
+    x -= (u - 0.499) * Math.abs(yaw) * 0.10 * fW;
+    y -= deformCtx.breath * 0.0025 * w.wHead;
   }
 
-  // 8) 턱선(Jaw) 연동 (입을 크게 벌리거나 턱을 옆으로 밀면 턱 윤곽이 실제로 움직임!)
+  // 8) 미세 턱선 연동 (최대 4px 안전 상한)
   if (w.wJaw > 0.002) {
-    y += deformCtx.jawOpen * 0.011 * w.wJaw;
-    x += deformCtx.jawX * 0.016 * w.wJaw;
+    y += deformCtx.jawOpen * 0.0038 * w.wJaw;
   }
 
-  // 9) 볼 부풀리기(cheekPuff) + 웃을 때 볼 올라감(cheekSquint)
-  if (w.wCheekL > 0.005) {
-    x -= deformCtx.cheekPuff * 0.024 * w.wCheekL;
-    y -= deformCtx.cheekSqL * 0.006 * w.wCheekL;
-    x -= deformCtx.cheekSqL * 0.006 * w.wCheekL;
-  }
-  if (w.wCheekR > 0.005) {
-    x += deformCtx.cheekPuff * 0.024 * w.wCheekR;
-    y -= deformCtx.cheekSqR * 0.006 * w.wCheekR;
-    x += deformCtx.cheekSqR * 0.006 * w.wCheekR;
+  // 9) 볼 빵빵
+  if (deformCtx.cheekPuff > 0.005) {
+    if (w.wCheekL > 0.008) x -= deformCtx.cheekPuff * 0.018 * w.wCheekL;
+    if (w.wCheekR > 0.008) x += deformCtx.cheekPuff * 0.018 * w.wCheekR;
   }
 
-  // 10) 머리카락 연속 스프링 물리 (포니테일 · 옆머리 · 앞머리)
+  // 10) 머리카락 연속 스프링 물리
   if (w.wPony > 0.002) {
     const d = w.dPony;
-    x += (deformCtx.pony1 * 0.062 * d + deformCtx.pony2 * 0.125 * d * d) * ps * w.wPony;
-    y -= Math.abs(deformCtx.pony2) * 0.030 * d * d * ps * w.wPony;
+    x += (deformCtx.pony1 * 0.058 * d + deformCtx.pony2 * 0.118 * d * d) * ps * w.wPony;
+    y -= Math.abs(deformCtx.pony2) * 0.028 * d * d * ps * w.wPony;
   }
   if (w.wSideL > 0.002) {
     const dL = clamp((v - 0.175) / 0.165, 0, 1);
-    x += deformCtx.sideL * 0.048 * dL * dL * ps * w.wSideL;
+    x += deformCtx.sideL * 0.044 * dL * dL * ps * w.wSideL;
   }
   if (w.wSideR > 0.002) {
     const dR = clamp((v - 0.175) / 0.160, 0, 1);
-    x += deformCtx.sideR * 0.048 * dR * dR * ps * w.wSideR;
+    x += deformCtx.sideR * 0.044 * dR * dR * ps * w.wSideR;
   }
   if (w.wBangs > 0.002) {
-    x += deformCtx.bangsX * 0.016 * ps * w.wBangs;
-    y += deformCtx.bangsY * 0.010 * ps * w.wBangs;
+    x += deformCtx.bangsX * 0.015 * ps * w.wBangs;
+    y += deformCtx.bangsY * 0.009 * ps * w.wBangs;
   }
 
   return [x, y];
@@ -763,96 +779,43 @@ function evalDeformAt(u, v) {
 }
 
 // =========================================================
-// 6. MediaPipe 센서 파이프라인 (GPU->CPU 자동 폴백 + 저조도 보정 + EAR 융합)
+// 6. MediaPipe 안정화 CPU 단일 파이프라인 (안경·카톡 WebView 완벽 대응)
 // =========================================================
-let mpMod = null;
-let mpVision = null;
 let faceLandmarker = null;
 let lastVideoTime = -1;
-let gpuCheckCount = 0;
-let gpuSwitching = false;
-
-// 저조도 감지 및 감마/대비 보정 오프스크린 캔버스
-const lumaCanvas = document.createElement("canvas");
-lumaCanvas.width = 32; lumaCanvas.height = 24;
-const lumaCtx = lumaCanvas.getContext("2d", { willReadFrequently: true });
-
-const boostCanvas = document.createElement("canvas");
-boostCanvas.width = 360; boostCanvas.height = 270;
-const boostCtx = boostCanvas.getContext("2d");
-let lastLumaCheck = 0;
-
-function checkLowLight(nowMs) {
-  if (nowMs - lastLumaCheck < 600) return;
-  lastLumaCheck = nowMs;
-  try {
-    lumaCtx.drawImage(video, 0, 0, 32, 24);
-    const d = lumaCtx.getImageData(0, 0, 32, 24).data;
-    let sum = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    }
-    const avg = sum / (32 * 24);
-    ui.lowLightBoost = avg < 82;
-  } catch {}
-}
+let lastDetectMs = 0;
+const DETECT_INTERVAL = 1000 / 32;
 
 async function loadVisionModule() {
-  if (mpMod) return mpMod;
   const cdns = [
     "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs",
     "https://unpkg.com/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs",
   ];
   let lastErr = null;
   for (const url of cdns) {
-    try { mpMod = await import(url); return mpMod; }
+    try { return await import(url); }
     catch (err) { lastErr = err; }
   }
   throw lastErr || new Error("MediaPipe 로드 실패");
 }
 
-async function createLandmarker(delegate) {
+async function initMediaPipe() {
+  ui.cameraMsg = "얼굴 인식 모델(CPU 안정모드) 로딩 중...";
   const mod = await loadVisionModule();
-  if (!mpVision) {
-    mpVision = await mod.FilesetResolver.forVisionTasks(
-      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
-    );
-  }
-  const modelUrl = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
-  const fl = await mod.FaceLandmarker.createFromOptions(mpVision, {
-    baseOptions: { modelAssetPath: modelUrl, delegate },
+  const vision = await mod.FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+  );
+  faceLandmarker = await mod.FaceLandmarker.createFromOptions(vision, {
+    baseOptions: {
+      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+      delegate: "CPU",
+    },
     runningMode: "VIDEO",
     numFaces: 1,
-    minFaceDetectionConfidence: 0.45,
-    minFacePresenceConfidence: 0.45,
-    minTrackingConfidence: 0.45,
     outputFaceBlendshapes: true,
     outputFacialTransformationMatrixes: true,
   });
-  ui.delegateMode = delegate;
-  return fl;
-}
-
-async function initMediaPipe() {
-  ui.cameraMsg = "고속 얼굴 인식 모델 로딩 중...";
-  try {
-    faceLandmarker = await createLandmarker("GPU");
-  } catch {
-    faceLandmarker = await createLandmarker("CPU");
-  }
   ui.cameraMsg = "";
-}
-
-async function fallbackToCPU() {
-  if (gpuSwitching || ui.delegateMode === "CPU") return;
-  gpuSwitching = true;
-  ui.cameraMsg = "안정화 모드(CPU) 전환 중...";
-  try {
-    if (faceLandmarker && faceLandmarker.close) faceLandmarker.close();
-    faceLandmarker = await createLandmarker("CPU");
-  } catch {}
-  ui.cameraMsg = "";
-  gpuSwitching = false;
 }
 
 async function startCamera() {
@@ -861,28 +824,22 @@ async function startCamera() {
   btnStart.textContent = "연결 중...";
   try {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error("HTTPS 환경(GitHub Pages 등)에서 열어야 카메라가 작동합니다.");
+      throw new Error("HTTPS 환경(GitHub Pages 등)에서 실행해야 합니다.");
     }
     if (!faceLandmarker) await initMediaPipe();
-    ui.cameraMsg = "고프레임 카메라 연결 중...";
-    let stream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60, min: 24 } },
-        audio: false,
-      });
-    } catch {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
-    }
+    ui.cameraMsg = "카메라 연결 중...";
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false,
+    });
     video.srcObject = stream;
     await video.play();
     ui.running = true;
     ui.cameraMsg = "";
     calib.autoDone = false;
     calib.stableFrames = 0;
+    calib.blinkBaseL = 0.06;
+    calib.blinkBaseR = 0.06;
     video.style.display = "block";
     btnCam.textContent = "셀카창 숨김";
     btnStart.textContent = "실행 중";
@@ -914,41 +871,33 @@ btnCam.addEventListener("click", () => {
   btnCam.textContent = hide ? "셀카창 보기" : "셀카창 숨김";
 });
 
-// 478 랜드마크 눈 비율(EAR) 계산 (정밀 눈 깜빡임 보조)
-function computeEAR(lm, outIdx, inIdx, up1, up2, lo1, lo2) {
-  const pOut = lm[outIdx], pIn = lm[inIdx];
-  const pU1 = lm[up1], pU2 = lm[up2], pL1 = lm[lo1], pL2 = lm[lo2];
-  if (!pOut || !pIn || !pU1 || !pU2 || !pL1 || !pL2) return null;
-  const w = Math.hypot(pIn.x - pOut.x, pIn.y - pOut.y);
-  if (w < 0.005) return null;
-  const h1 = Math.hypot(pU1.x - pL1.x, pU1.y - pL1.y);
-  const h2 = Math.hypot(pU2.x - pL2.x, pU2.y - pL2.y);
-  return (h1 + h2) / (2.0 * w);
-}
-
-function remapBlink(bsScore, earClosure) {
-  // Blendshape(65%) + 랜드마크 EAR(35%) 융합 후 감도 정규화 커브 적용
-  const fused = clamp(bsScore * 0.65 + earClosure * 0.35, 0, 1);
-  // 실제 셀카 각도에서 0.08 이하는 완전 뜸, 0.52 이상은 완전 감김으로 매핑
-  const norm = clamp((fused - 0.07) / (0.48 / cfg.blinkSens), 0, 1);
-  // 부드러운 S-커브로 반눈·윙크·완전 감김 모두 뚜렷하게
-  return norm * norm * (3.0 - 2.0 * norm);
+// 안경 착용자 대응 개인 기준선 자동 보정 Blink 매핑 (EAR 강제 혼합 완전 배제)
+function normalizeBlink(rawScore, side) {
+  const baseKey = side === "L" ? "blinkBaseL" : "blinkBaseR";
+  // 평소 눈 뜬 상태의 잔여 베이스라인(예: 안경테/속눈썹으로 인한 0.08~0.18)을 천천히 추적
+  if (rawScore < 0.28) {
+    calib[baseKey] = lerp(calib[baseKey], rawScore, 0.025);
+  }
+  const floor = clamp(calib[baseKey] + 0.04, 0.05, 0.26);
+  const span = clamp(0.46 / cfg.blinkSens, 0.22, 0.62);
+  const norm = clamp((rawScore - floor) / span, 0, 1);
+  return smoothstep(0.0, 1.0, norm);
 }
 
 function updateIdleMotion(nowMs, dt) {
   const t = nowMs * 0.001;
-  const targetYaw   = ui.dragActive ? ui.dragX * 0.55 : Math.sin(t * 0.55) * 0.12;
-  const targetPitch = ui.dragActive ? ui.dragY * 0.42 : Math.sin(t * 0.85) * 0.05;
-  const targetRoll  = ui.dragActive ? ui.dragX * 0.30 : Math.sin(t * 0.70) * 0.06;
-  const targetPosX  = ui.dragActive ? ui.dragX * 0.48 : Math.sin(t * 0.42) * 0.08;
+  const targetYaw   = ui.dragActive ? ui.dragX * 0.48 : Math.sin(t * 0.55) * 0.10;
+  const targetPitch = ui.dragActive ? ui.dragY * 0.35 : Math.sin(t * 0.85) * 0.04;
+  const targetRoll  = ui.dragActive ? ui.dragX * 0.25 : Math.sin(t * 0.70) * 0.05;
+  const targetPosX  = ui.dragActive ? ui.dragX * 0.44 : Math.sin(t * 0.42) * 0.07;
 
-  track.yaw   = lerp(track.yaw, targetYaw, 0.14);
-  track.pitch = lerp(track.pitch, targetPitch, 0.14);
-  track.roll  = lerp(track.roll, targetRoll, 0.14);
+  track.yaw   = lerp(track.yaw, targetYaw, 0.13);
+  track.pitch = lerp(track.pitch, targetPitch, 0.13);
+  track.roll  = lerp(track.roll, targetRoll, 0.13);
   track.posX  = lerp(track.posX, targetPosX, 0.10);
-  track.posY  = lerp(track.posY, ui.dragActive ? ui.dragY * 0.28 : 0, 0.10);
-  track.gazeX = lerp(track.gazeX, ui.dragActive ? ui.dragX * 0.80 : Math.sin(t * 0.6) * 0.24, 0.18);
-  track.gazeY = lerp(track.gazeY, ui.dragActive ? ui.dragY * 0.70 : Math.cos(t * 0.45) * 0.12, 0.18);
+  track.posY  = lerp(track.posY, ui.dragActive ? ui.dragY * 0.26 : 0, 0.10);
+  track.gazeX = lerp(track.gazeX, ui.dragActive ? ui.dragX * 0.80 : Math.sin(t * 0.6) * 0.22, 0.18);
+  track.gazeY = lerp(track.gazeY, ui.dragActive ? ui.dragY * 0.68 : Math.cos(t * 0.45) * 0.10, 0.18);
 
   if (nowMs >= phys.nextBlinkAt) {
     const dtBlink = (nowMs - phys.nextBlinkAt) / 165;
@@ -956,90 +905,72 @@ function updateIdleMotion(nowMs, dt) {
       phys.idleBlink = Math.sin(dtBlink * Math.PI);
     } else {
       phys.idleBlink = 0;
-      phys.nextBlinkAt = nowMs + 2100 + Math.random() * 2500;
+      phys.nextBlinkAt = nowMs + 2200 + Math.random() * 2500;
     }
   }
 
-  // 테스트 버튼 (메롱 · 윙크) 반영
-  const tTongue = clamp(phys.testTongue, 0, 1);
-  const tWink = clamp(phys.testWink, 0, 1);
+  const tBlep   = clamp(phys.testBlep, 0, 1);
+  const tMerong = clamp(phys.testMerong, 0, 1);
+  const tWink   = clamp(phys.testWink, 0, 1);
+  const tSmile  = clamp(phys.testSmile, 0, 1);
   const micOpen = sampleMicLevel();
 
-  track.blinkL = blinkFiltL.step(clamp(phys.idleBlink + tWink * 0.98, 0, 1), dt);
-  track.blinkR = blinkFiltR.step(phys.idleBlink, dt);
-  track.smileL = lerp(track.smileL, 0.26 + tWink * 0.45 + tTongue * 0.25, 0.18);
-  track.smileR = lerp(track.smileR, 0.26 + tWink * 0.35 + tTongue * 0.25, 0.18);
-  track.jaw    = lerp(track.jaw, Math.max(tTongue * 0.58, micOpen * 0.85), 0.25);
-  track.tongue = lerp(track.tongue, tTongue * 0.95, 0.22);
-  track.browOutL = lerp(track.browOutL, tWink * 0.20, 0.15);
-  track.browOutR = lerp(track.browOutR, tWink * 0.45, 0.15);
+  track.blinkL = blinkFiltL.step(clamp(phys.idleBlink + tWink * 0.98 + tSmile * 0.98, 0, 1), dt);
+  track.blinkR = blinkFiltR.step(clamp(phys.idleBlink + tSmile * 0.98, 0, 1), dt);
+  track.smileL = lerp(track.smileL, clamp(0.24 + tWink * 0.45 + tSmile * 0.72 + tBlep * 0.25, 0, 1), 0.18);
+  track.smileR = lerp(track.smileR, clamp(0.24 + tWink * 0.35 + tSmile * 0.72 + tBlep * 0.25, 0, 1), 0.18);
+  track.jaw    = lerp(track.jaw, Math.max(tMerong * 0.60, tBlep * 0.28, micOpen * 0.85), 0.24);
+  track.tongue = lerp(track.tongue, Math.max(tBlep * 0.35, tMerong * 0.92), 0.22);
+  track.browOutL = lerp(track.browOutL, tWink * 0.22 + tSmile * 0.25, 0.15);
+  track.browOutR = lerp(track.browOutR, tWink * 0.48 + tSmile * 0.25, 0.15);
 }
 
-let fpsCount = 0, fpsLast = performance.now();
 function updateTracking(nowMs, dt) {
   if (!ui.running) {
     updateIdleMotion(nowMs, dt);
     return;
   }
-  if (!faceLandmarker || gpuSwitching || video.readyState < 2 || !video.videoWidth) return;
+  if (!faceLandmarker || video.readyState < 2 || !video.videoWidth) return;
+  if (nowMs - lastDetectMs < DETECT_INTERVAL) return;
   if (video.currentTime === lastVideoTime) return;
 
+  lastDetectMs = nowMs;
   lastVideoTime = video.currentTime;
   const tSec = nowMs * 0.001;
-  checkLowLight(nowMs);
 
   let res;
-  try {
-    if (ui.lowLightBoost) {
-      boostCtx.filter = "brightness(1.45) contrast(1.22)";
-      boostCtx.drawImage(video, 0, 0, boostCanvas.width, boostCanvas.height);
-      res = faceLandmarker.detectForVideo(boostCanvas, nowMs);
-    } else {
-      res = faceLandmarker.detectForVideo(video, nowMs);
-    }
-  } catch {
-    if (ui.delegateMode === "GPU") fallbackToCPU();
-    return;
-  }
+  try { res = faceLandmarker.detectForVideo(video, nowMs); }
+  catch { return; }
 
-  // GPU NaN 감지 시 즉시 CPU 무중단 전환
+  // 1) 4x4 행렬 3D 회전 (이상치 스파이크 가드)
   const mat = res.facialTransformationMatrixes?.[0]?.data;
-  if (ui.delegateMode === "GPU" && gpuCheckCount < 12) {
-    gpuCheckCount++;
-    if (mat && mat.length >= 16 && ![mat[0], mat[4], mat[8], mat[9], mat[10]].every(Number.isFinite)) {
-      fallbackToCPU();
-      return;
-    }
-  }
-
-  // 1) 4x4 행렬 3D 자세 (Roll / Yaw / Pitch)
   if (mat && mat.length >= 16 && [mat[0], mat[1], mat[4], mat[8], mat[9], mat[10]].every(Number.isFinite)) {
     const rawPitch = Math.atan2(-mat[9], Math.hypot(mat[8], mat[10]));
     const rawYaw   = -Math.atan2(mat[8], mat[10]);
     const rawRoll  = -Math.atan2(mat[4], mat[0]);
-    calib.rawPitch = rawPitch;
-    calib.rawYaw   = rawYaw;
-    calib.rawRoll  = rawRoll;
+    if (Math.abs(rawPitch) < 1.25 && Math.abs(rawYaw) < 1.35 && Math.abs(rawRoll) < 1.25) {
+      calib.rawPitch = rawPitch;
+      calib.rawYaw   = rawYaw;
+      calib.rawRoll  = rawRoll;
 
-    if (!calib.autoDone) {
-      calib.stableFrames++;
-      if (calib.stableFrames === 18) {
-        calib.pitch = rawPitch;
-        calib.yaw   = rawYaw * 0.5;
-        calib.roll  = rawRoll * 0.5;
-        calib.autoDone = true;
+      if (!calib.autoDone) {
+        calib.stableFrames++;
+        if (calib.stableFrames === 20) {
+          calib.pitch = rawPitch;
+          calib.yaw   = rawYaw * 0.5;
+          calib.roll  = rawRoll * 0.4;
+          calib.autoDone = true;
+        }
       }
+      track.roll  = filters.roll.filter(clamp(rawRoll - calib.roll, -0.58, 0.58), tSec);
+      track.yaw   = filters.yaw.filter(clamp(rawYaw - calib.yaw, -0.68, 0.68), tSec);
+      track.pitch = filters.pitch.filter(clamp(rawPitch - calib.pitch, -0.52, 0.52), tSec);
     }
-
-    track.roll  = filters.roll.filter(clamp(rawRoll - calib.roll, -0.68, 0.68), tSec);
-    track.yaw   = filters.yaw.filter(clamp(rawYaw - calib.yaw, -0.78, 0.78), tSec);
-    track.pitch = filters.pitch.filter(clamp(rawPitch - calib.pitch, -0.62, 0.62), tSec);
   }
 
-  // 2) 478 랜드마크 위치(X/Y/Z) · 홍채 시선 · EAR(눈꺼풀 비율)
+  // 2) 랜드마크 위치 & 홍채 시선
   const lm = res.faceLandmarks?.[0];
   let irisBiasX = 0, irisBiasY = 0;
-  let earCloseL = 0, earCloseR = 0;
   if (lm && lm.length > 473) {
     const eyeL = lm[33], eyeR = lm[263], nose = lm[1];
     if ([eyeL.x, eyeR.x, nose.x, nose.y].every(Number.isFinite)) {
@@ -1048,50 +979,33 @@ function updateTracking(nowMs, dt) {
       const rPosY = (nose.y - 0.48) * 2.0;
       const rPosZ = (faceSpan - 0.24) * 3.0;
       calib.rawPosX = rPosX; calib.rawPosY = rPosY; calib.rawPosZ = rPosZ;
-      if (!calib.autoDone && calib.stableFrames === 18) {
+      if (!calib.autoDone && calib.stableFrames === 20) {
         calib.posX = rPosX; calib.posY = rPosY; calib.posZ = rPosZ;
       }
       track.posX = filters.posX.filter(clamp(rPosX - calib.posX, -1, 1), tSec);
       track.posY = filters.posY.filter(clamp(rPosY - calib.posY, -1, 1), tSec);
-      track.posZ = filters.posZ.filter(clamp(rPosZ - calib.posZ, -0.35, 0.45), tSec);
+      track.posZ = filters.posZ.filter(clamp(rPosZ - calib.posZ, -0.32, 0.42), tSec);
     }
-
-    // 홍채 정밀 시선
     const lIn = lm[133], lOut = lm[33], lIris = lm[468];
     const rIn = lm[362], rOut = lm[263], rIris = lm[473];
     if ([lIn.x, lOut.x, lIris.x, rIn.x, rOut.x, rIris.x].every(Number.isFinite)) {
       const lx = (lIris.x - (lIn.x + lOut.x) * 0.5) / Math.max(Math.abs(lIn.x - lOut.x), 0.01);
       const rx = (rIris.x - (rIn.x + rOut.x) * 0.5) / Math.max(Math.abs(rIn.x - rOut.x), 0.01);
-      irisBiasX = clamp(-(lx + rx) * 1.8, -1, 1);
+      irisBiasX = clamp(-(lx + rx) * 1.65, -1, 1);
       const ly = (lIris.y - (lm[159].y + lm[145].y) * 0.5) / Math.max(Math.abs(lm[159].y - lm[145].y), 0.005);
-      irisBiasY = clamp(ly * 1.25, -1, 1);
-    }
-
-    // 거울모드: 사용자 우안(263..362) -> 아바타 좌안(L), 사용자 좌안(33..133) -> 아바타 우안(R)
-    const earUserR = computeEAR(lm, 263, 362, 386, 385, 374, 380);
-    const earUserL = computeEAR(lm, 33,  133, 159, 160, 145, 144);
-    if (earUserR !== null) {
-      if (earUserR > calib.earOpenL * 0.85) calib.earOpenL = lerp(calib.earOpenL, clamp(earUserR, 0.22, 0.38), 0.04);
-      earCloseL = clamp(1.0 - (earUserR - 0.065) / Math.max(0.10, calib.earOpenL - 0.065), 0, 1);
-    }
-    if (earUserL !== null) {
-      if (earUserL > calib.earOpenR * 0.85) calib.earOpenR = lerp(calib.earOpenR, clamp(earUserL, 0.22, 0.38), 0.04);
-      earCloseR = clamp(1.0 - (earUserL - 0.065) / Math.max(0.10, calib.earOpenR - 0.065), 0, 1);
+      irisBiasY = clamp(ly * 1.15, -1, 1);
     }
   }
 
-  // 3) 52 Blendshapes 풀 매핑
+  // 3) 52 Blendshapes 정밀 매핑
   if (res.faceBlendshapes?.length) {
     const m = Object.fromEntries(res.faceBlendshapes[0].categories.map(c => [c.categoryName, safeNum(c.score, 0)]));
     const ms = cfg.mouthSens;
 
-    // 하이브리드 눈 깜빡임 + 빠른 비대칭 필터
-    const prevBlink = (track.blinkL + track.blinkR) * 0.5;
-    const targetBlinkL = remapBlink(m.eyeBlinkRight ?? 0, earCloseL);
-    const targetBlinkR = remapBlink(m.eyeBlinkLeft ?? 0, earCloseR);
-    track.blinkL = blinkFiltL.step(targetBlinkL, dt);
-    track.blinkR = blinkFiltR.step(targetBlinkR, dt);
-    if (prevBlink > 0.55 && (track.blinkL + track.blinkR) * 0.5 < 0.28) phys.irisBounce.v += 2.2;
+    const bL = normalizeBlink(m.eyeBlinkRight ?? 0, "L");
+    const bR = normalizeBlink(m.eyeBlinkLeft ?? 0, "R");
+    track.blinkL = blinkFiltL.step(clamp(bL + clamp(phys.testWink, 0, 1) + clamp(phys.testSmile, 0, 1), 0, 1), dt);
+    track.blinkR = blinkFiltR.step(clamp(bR + clamp(phys.testSmile, 0, 1), 0, 1), dt);
 
     track.wideL    = filters.wideL.filter(m.eyeWideRight ?? 0, tSec);
     track.wideR    = filters.wideR.filter(m.eyeWideLeft ?? 0, tSec);
@@ -1110,12 +1024,10 @@ function updateTracking(nowMs, dt) {
     track.browOutR  = filters.browOutR.filter(m.browOuterUpLeft ?? 0, tSec);
     track.browDownL = filters.browDownL.filter(m.browDownRight ?? 0, tSec);
     track.browDownR = filters.browDownR.filter(m.browDownLeft ?? 0, tSec);
-    track.noseSneer = filters.noseSneer.filter(((m.noseSneerLeft ?? 0) + (m.noseSneerRight ?? 0)) * 0.5, tSec);
 
     const micOpen = sampleMicLevel();
     const rawJaw = Math.max((m.jawOpen ?? 0) * ms, micOpen * 0.78);
     track.jaw        = filters.jaw.filter(clamp(rawJaw, 0, 1.15), tSec);
-    track.jawX       = filters.jawX.filter(clamp(((m.jawLeft ?? 0) - (m.jawRight ?? 0)) * 1.4, -1, 1), tSec);
     track.smileL     = filters.smileL.filter(clamp((m.mouthSmileRight ?? 0) * ms, 0, 1), tSec);
     track.smileR     = filters.smileR.filter(clamp((m.mouthSmileLeft ?? 0) * ms, 0, 1), tSec);
     track.frownL     = filters.frownL.filter(clamp((m.mouthFrownRight ?? 0) * ms, 0, 1), tSec);
@@ -1124,18 +1036,16 @@ function updateTracking(nowMs, dt) {
     track.pucker     = filters.pucker.filter(clamp((m.mouthPucker ?? 0) * ms, 0, 1), tSec);
     track.stretchL   = filters.stretchL.filter(clamp((m.mouthStretchRight ?? 0) * ms, 0, 1), tSec);
     track.stretchR   = filters.stretchR.filter(clamp((m.mouthStretchLeft ?? 0) * ms, 0, 1), tSec);
-    track.mouthX     = filters.mouthX.filter(clamp(((m.mouthLeft ?? 0) - (m.mouthRight ?? 0)) * 1.4, -1, 1), tSec);
+    track.mouthX     = filters.mouthX.filter(clamp(((m.mouthLeft ?? 0) - (m.mouthRight ?? 0)) * 1.3, -1, 1), tSec);
     track.mouthPress = filters.mouthPress.filter(((m.mouthPressLeft ?? 0) + (m.mouthPressRight ?? 0)) * 0.5, tSec);
-    track.mouthShrug = filters.mouthShrug.filter(((m.mouthShrugLower ?? 0) + (m.mouthShrugUpper ?? 0)) * 0.5, tSec);
-    // 메롱 (tongueOut) 정식 매핑 + 테스트 버튼
     const rawTongue  = clamp(((m.tongueOut ?? 0) - 0.04) * 1.45 * ms, 0, 1);
-    track.tongue     = filters.tongue.filter(Math.max(rawTongue, clamp(phys.testTongue, 0, 1)), tSec);
-    track.cheekPuff  = filters.cheekPuff.filter(clamp((m.cheekPuff ?? 0) * 1.3, 0, 1), tSec);
+    track.tongue     = filters.tongue.filter(Math.max(rawTongue, clamp(phys.testBlep * 0.35, 0, 1), clamp(phys.testMerong * 0.92, 0, 1)), tSec);
+    track.cheekPuff  = filters.cheekPuff.filter(clamp((m.cheekPuff ?? 0) * 1.25, 0, 1), tSec);
   }
 }
 
 // =========================================================
-// 7. 2D 고정밀 표정 렌더러 (WebGL 표면 자코비안 100% 동기화)
+// 7. 100% 고화질 PNG 파츠 표정 렌더러 (WebGL 메쉬 자코비안 동기화)
 // =========================================================
 function applyMeshTangentTransform(ctx, tx, ty, dx, dy, drawW, drawH) {
   const u0 = tx / TEX_W;
@@ -1155,517 +1065,297 @@ function applyMeshTangentTransform(ctx, tx, ty, dx, dy, drawW, drawH) {
   ctx.transform(a, b, c, d, s0x, s0y);
 }
 
-// ① 통합 모핑 애니메 눈 (이중선 0%, 눈 밑 검정 라인 0%, 윙크/반눈/눈웃음 완벽 구현)
-function drawEyeV5(ctx, side, specScl, specIris, fp, dx, dy, drawW, drawH) {
+// ① 눈 (원본 흰자/홍채 + 분리 하이라이트 탄성 + A+ 5단계 윗속눈썹 PNG 크로스페이드)
+function drawEyePNG(ctx, side, fp, dx, dy, drawW, drawH) {
   const isL = side === "L";
-  const blink   = clamp((isL ? track.blinkL : track.blinkR) + phys.headPat * 0.92, 0, 1);
-  const wide    = clamp((isL ? track.wideL : track.wideR) + phys.cheekPoke * 0.60, 0, 1);
-  const squint  = clamp((isL ? track.squintL : track.squintR) + (isL ? track.cheekSqL : track.cheekSqR) * 0.5 + phys.headPat * 0.5, 0, 1);
-  const smile   = clamp((track.smileL + track.smileR) * 0.5 + phys.headPat, 0, 1);
-  const openRatio = clamp(1.0 - blink * 1.05, 0, 1);
+  const sfx = isL ? "l" : "r";
+  const blink  = clamp((isL ? track.blinkL : track.blinkR) + phys.headPat * 0.92, 0, 1);
+  const wide   = clamp((isL ? track.wideL : track.wideR) + phys.cheekPoke * 0.65, 0, 1);
+  const squint = clamp((isL ? track.squintL : track.squintR) + (isL ? track.cheekSqL : track.cheekSqR) * 0.45, 0, 1);
+  const smile  = clamp((track.smileL + track.smileR) * 0.5 + phys.headPat + phys.testSmile * 0.85, 0, 1);
+  const openRatio = clamp(1.0 - blink * 1.04, 0, 1);
 
-  const sclImg  = imgs[specScl];
-  const irisImg = imgs[specIris];
-  const sp      = ASSET_SPEC[specScl];
+  const sclImg  = imgs[isL ? "eyeLSclera" : "eyeRSclera"];
+  const irisImg = imgs[isL ? "eyeLIris"   : "eyeRIris"];
+  const hlNorm  = imgs.eyeHlNormal;
+  const hlSpark = imgs.eyeHlSparkle;
 
   ctx.save();
   applyMeshTangentTransform(ctx, fp.cx, fp.cy, dx, dy, drawW, drawH);
 
-  // 좌우 대칭 좌표계: s = -1(좌안 바깥쪽이 왼쪽), +1(우안 바깥쪽이 오른쪽)
-  const s = isL ? -1 : 1;
-  const rx = fp.rx;
-  const ry = fp.ry * (1.0 + wide * 0.16);
+  // 1) 눈 개방 영역 클리핑 (흰자 + 원본 눈동자 + 분리 하이라이트 탄성)
+  if (openRatio > 0.08) {
+    const rx = fp.rx;
+    const ry = fp.ry * (1.0 + wide * 0.14);
+    const topClip = lerp(ry * 0.25, -ry * 1.15, openRatio);
+    const botClip = ry * (1.0 - squint * 0.20);
 
-  // 하안검 위치 (웃거나 찡그릴 때만 살짝 올라감, 절대 아래로 떨어지지 않음!)
-  const botLift = squint * 4.5 + smile * 2.2;
-  const botY = ry * 0.92 - botLift;
-  // 감김 시 눈꺼풀이 만나는 수직 기준선
-  const meetY = lerp(ry * 0.30, -ry * 0.08, clamp(smile * 0.7 + squint * 0.4, 0, 1));
-  // 상안검 중심 높이 (openRatio 1 -> -ry, openRatio 0 -> meetY)
-  const happyBow = clamp((smile * 0.75 + squint * 0.45) * (1.0 - openRatio), 0, 1);
-  const topY = lerp(meetY - happyBow * 11.5, -ry * 1.06, openRatio);
-
-  // 눈 안쪽/바깥쪽 꼭짓점
-  const outX = s * (rx * 1.04);
-  const inX  = -s * (rx * 0.96);
-  const outY = lerp(meetY + 1.5, -2.5, openRatio);
-  const inY  = lerp(meetY + 2.2, 2.2, openRatio);
-
-  // 1) 흰자 + 홍채 (개방 영역 클리핑)
-  if (openRatio > 0.05) {
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(outX, outY);
-    ctx.bezierCurveTo(s * rx * 0.48, topY * 1.24, -s * rx * 0.45, topY * 1.20, inX, inY);
-    ctx.bezierCurveTo(-s * rx * 0.45, botY * 1.18, s * rx * 0.50, botY * 1.22, outX, outY);
+    ctx.moveTo(-rx * 1.12, botClip * 0.08);
+    ctx.quadraticCurveTo(0, topClip * 1.32, rx * 1.12, botClip * 0.08);
+    ctx.quadraticCurveTo(0, botClip * 1.28, -rx * 1.12, botClip * 0.08);
     ctx.closePath();
     ctx.clip();
 
-    const offX = sp.x - fp.cx;
-    const offY = sp.y - fp.cy;
-    if (sclImg) ctx.drawImage(sclImg, offX, offY, sp.w, sp.h);
+    const offX = fp.sclX - fp.cx;
+    const offY = fp.sclY - fp.cy;
+    if (sclImg) ctx.drawImage(sclImg, offX, offY, fp.sclW, fp.sclH);
 
     if (irisImg) {
-      const gx = clamp(track.gazeX * 10.5 + track.yaw * 6.5, -11.5, 11.5);
-      const gy = clamp(track.gazeY * 6.5 + track.pitch * 5.0 + phys.irisBounce.x * 2.0, -7.5, 7.5);
-      // 놀람(wide) 시 눈동자 미세 수축
-      const irisScale = 1.0 - wide * 0.08;
+      const gx = clamp(track.gazeX * 9.5 + track.yaw * 5.5, -10.5, 10.5);
+      const gy = clamp(track.gazeY * 6.0 + track.pitch * 4.5, -7.0, 7.0);
+      const irisSc = 1.0 - wide * 0.07;
       ctx.save();
       ctx.translate(gx, gy);
-      ctx.scale(irisScale, irisScale);
-      ctx.drawImage(irisImg, offX, offY, sp.w, sp.h);
+      ctx.scale(irisSc, irisSc);
+      ctx.drawImage(irisImg, offX, offY, fp.sclW, fp.sclH);
 
-      // 미소/쓰다듬기 시 눈동자 반짝임 하이라이트 강조
-      if (smile > 0.35 || phys.headPat > 0.1) {
-        const sparkA = clamp((smile - 0.35) * 0.9 + phys.headPat * 0.8, 0, 0.75);
-        ctx.fillStyle = `rgba(255, 255, 255, ${sparkA})`;
-        ctx.beginPath();
-        ctx.arc(-s * 2.5 - 3.0, -5.5, 2.2 + sparkA * 1.0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(s * 3.5 + 2.0, 4.5, 1.3, 0, Math.PI * 2);
-        ctx.fill();
+      // 분리 하이라이트 PNG (시선 이동 시 0.08초 스프링 지연 흔들림!)
+      const hlShiftX = (isL ? 4.5 : -4.5) + phys.hlLagX.x * 2.2;
+      const hlShiftY = phys.hlLagY.x * 1.8;
+      if (hlNorm) {
+        ctx.globalAlpha = 0.65;
+        ctx.drawImage(hlNorm, hlShiftX - 18, hlShiftY - 18, 36, 36);
+      }
+      if (hlSpark && (smile > 0.35 || phys.headPat > 0.1)) {
+        ctx.globalAlpha = clamp((smile - 0.35) * 1.1 + phys.headPat * 0.85, 0, 0.90);
+        ctx.drawImage(hlSpark, hlShiftX - 19, hlShiftY - 19, 38, 38);
       }
       ctx.restore();
     }
-
-    // 윗눈꺼풀 안쪽 부드러운 그림자 (입체감)
-    const lidShadow = ctx.createLinearGradient(0, topY, 0, topY + 10);
-    lidShadow.addColorStop(0, "rgba(42, 22, 16, 0.36)");
-    lidShadow.addColorStop(1, "rgba(42, 22, 16, 0.0)");
-    ctx.fillStyle = lidShadow;
-    ctx.fillRect(-rx * 1.2, topY - 4, rx * 2.4, 15);
     ctx.restore();
   }
 
-  // 2) 하단 속눈썹 라인 (하안검에 고정 — 절대 아래로 떨어지지 않음, 눈 감으면 부드럽게 소멸)
-  if (openRatio > 0.14) {
-    ctx.save();
-    ctx.globalAlpha = smoothstep(0.14, 0.55, openRatio) * 0.52;
-    ctx.strokeStyle = "#4d2c1e";
-    ctx.lineWidth = 1.7;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(s * rx * 0.52, botY * 0.95);
-    ctx.quadraticCurveTo(0, botY * 1.12, -s * rx * 0.42, botY * 0.96);
-    ctx.stroke();
-    ctx.restore();
+  // 2) A+ 5단계 윗속눈썹·감김 PNG 가중 블렌딩 (눈 밑 검정 라인 0%!)
+  const wClosed = 1.0 - smoothstep(0.10, 0.36, openRatio);
+  const happyMix = clamp((smile - 0.36) * 2.1 + phys.headPat * 1.2 + phys.testSmile * 1.2, 0, 1);
+  const wSmileClosed = wClosed * happyMix;
+  const wCalmClosed  = wClosed * (1.0 - happyMix);
+
+  const wHalf = Math.exp(-Math.pow((openRatio - 0.50) / 0.24, 2)) * (1.0 - wClosed * 0.85);
+  const openPeak = smoothstep(0.42, 0.86, openRatio);
+  const wideMix = clamp((wide - 0.22) * 1.9, 0, 1);
+  const wWide = openPeak * wideMix;
+  const wOpen = openPeak * (1.0 - wideMix);
+
+  // 정규화 후 2x 레티나 176x120 PNG를 88x60 크기로 깔끔하게 합성
+  const weights = [
+    ["eye_" + sfx + "_0_open",   wOpen,        0],
+    ["eye_" + sfx + "_1_wide",   wWide,       -1.2],
+    ["eye_" + sfx + "_2_half",   wHalf,        (0.50 - openRatio) * 6.0],
+    ["eye_" + sfx + "_3_closed", wCalmClosed,  0],
+    ["eye_" + sfx + "_4_smile",  wSmileClosed, 0],
+  ];
+  let wSum = 0;
+  for (const item of weights) wSum += item[1];
+  if (wSum > 0.001) {
+    const drawW2 = 88.0, drawH2 = 60.0;
+    for (const [key, wt, dyAdj] of weights) {
+      const a = wt / wSum;
+      const im = imgs[key];
+      if (im && a > 0.015) {
+        ctx.save();
+        ctx.globalAlpha = clamp(a * 1.05, 0, 1);
+        ctx.drawImage(im, -drawW2 * 0.5, -drawH2 * 0.5 + dyAdj, drawW2, drawH2);
+        ctx.restore();
+      }
+    }
   }
-
-  // 3) 통합 윗속눈썹 아치 + 바깥쪽 쌍날개(Wing) — 열림→반눈→감김→눈웃음 단일 곡선 연속 모핑!
-  ctx.save();
-  ctx.fillStyle = "#2b1710";
-  const thickMid = lerp(3.8, 6.2, openRatio);
-  const thickOut = lerp(3.4, 7.2, openRatio);
-
-  ctx.beginPath();
-  // 바깥쪽 위쪽 엣지
-  ctx.moveTo(outX + s * 4.5, outY - 1.5 * openRatio);
-  ctx.bezierCurveTo(s * rx * 0.52, topY * 1.28 - thickMid * 0.85, -s * rx * 0.44, topY * 1.24 - thickMid * 0.65, inX - s * 1.5, inY);
-  // 안쪽 아래쪽 엣지
-  ctx.bezierCurveTo(-s * rx * 0.44, topY * 1.18 + thickMid * 0.25, s * rx * 0.48, topY * 1.18 + thickOut * 0.35, outX, outY + 1.5 * openRatio);
-  ctx.closePath();
-  ctx.fill();
-
-  // 바깥쪽 위쪽 속눈썹 팁 2가닥 (원본 아트워크 스타일 매칭)
-  const wingLen = lerp(4.5, 9.5, openRatio);
-  ctx.strokeStyle = "#2b1710";
-  ctx.lineCap = "round";
-  ctx.lineWidth = lerp(2.0, 3.0, openRatio);
-  ctx.beginPath();
-  ctx.moveTo(outX - s * 1.5, outY - 0.5);
-  ctx.quadraticCurveTo(outX + s * wingLen * 0.6, outY - 2.2 * openRatio, outX + s * wingLen, outY - 4.8 * openRatio + (1 - openRatio) * 1.5);
-  ctx.stroke();
-
-  if (openRatio > 0.28) {
-    ctx.lineWidth = 2.0;
-    ctx.globalAlpha = smoothstep(0.28, 0.65, openRatio);
-    ctx.beginPath();
-    ctx.moveTo(outX - s * 5.0, topY * 0.72);
-    ctx.quadraticCurveTo(outX + s * 1.5, topY * 0.95 - 3.5, outX + s * 5.2, topY * 1.05 - 5.2);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 4) 쌍꺼풀 라인 (윗눈꺼풀을 부드럽게 추종, 감김 시 자연스럽게 사라짐)
-  if (openRatio > 0.22) {
-    ctx.save();
-    ctx.globalAlpha = smoothstep(0.22, 0.70, openRatio) * 0.62;
-    ctx.strokeStyle = "#8a4b32";
-    ctx.lineWidth = 1.65;
-    ctx.lineCap = "round";
-    const creaseY = topY - 7.8;
-    ctx.beginPath();
-    ctx.moveTo(s * rx * 0.78, creaseY + 4.5);
-    ctx.quadraticCurveTo(0, creaseY - 1.5, -s * rx * 0.70, creaseY + 3.8);
-    ctx.stroke();
-    ctx.restore();
-  }
-
   ctx.restore();
 }
 
-// ② 유연한 3점 제어 베지어 눈썹 (놀람/화남/슬픔/한쪽 올림/미간 주름)
-function drawBrowsV5(ctx, dx, dy, drawW, drawH) {
-  const drawOne = (side, fp) => {
-    const isL = side === "L";
-    const s = isL ? -1 : 1; // 바깥쪽 방향 부호
-    const innerUp = track.browInner;
-    const outerUp = isL ? track.browOutL : track.browOutR;
-    const down    = isL ? track.browDownL : track.browDownR;
+// ② 눈썹 5종 PNG (좌/우 독립 감정 크로스페이드 + 앞머리 투과감 + 안전 클램핑)
+function drawBrowPNG(ctx, side, fp, dx, dy, drawW, drawH) {
+  const isL = side === "L";
+  const sfx = isL ? "l" : "r";
+  const innerUp = track.browInner;
+  const outerUp = isL ? track.browOutL : track.browOutR;
+  const down    = isL ? track.browDownL : track.browDownR;
 
-    // 3개 제어점 독립 변형 (안쪽 / 아치 중앙 / 바깥쪽)
-    const inX  = -s * 24.5 + s * down * 2.5;
-    const inY  = 1.5 - innerUp * 11.5 + down * 8.5;
-    const midX = 0;
-    const midY = -2.8 - (innerUp * 0.55 + outerUp * 0.75) * 10.0 + down * 5.5;
-    const outX = s * 25.5;
-    const outY = 2.2 - outerUp * 11.0 + down * 3.0 + innerUp * 1.5;
+  const wSurprise = clamp((outerUp * 0.8 + innerUp * 0.5 - 0.16) * 1.8, 0, 1);
+  const wAngry    = clamp((down - 0.22) * 1.9, 0, 1);
+  const wSad      = clamp((innerUp - outerUp * 0.7 - 0.20) * 1.9, 0, 1);
+  const wFocus    = clamp((down * 0.6 + (isL ? track.squintL : track.squintR) * 0.5 - 0.18) * 1.5, 0, 0.7) * (1.0 - wAngry);
+  const wNeutral  = clamp(1.0 - Math.max(wSurprise, wAngry, wSad, wFocus * 0.7), 0.08, 1.0);
 
+  const shiftY = clamp(-outerUp * 6.5 - innerUp * 3.5 + down * 5.0, -7.5, 6.0);
+  const dir = isL ? 1 : -1;
+  const rot = clamp(dir * (innerUp - outerUp) * 0.10, -0.14, 0.14);
+
+  ctx.save();
+  applyMeshTangentTransform(ctx, fp.cx, fp.cy, dx, dy, drawW, drawH);
+  ctx.translate(0, shiftY);
+  ctx.rotate(rot);
+
+  // 148x72 레티나 PNG -> 74x36 (원본 앞머리 투과감: 세로 0.86, 불투명도 0.88)
+  const bw = 74.0, bh = 36.0 * 0.86;
+  const items = [
+    ["brow_" + sfx + "_0_neutral",  wNeutral],
+    ["brow_" + sfx + "_1_surprise", wSurprise],
+    ["brow_" + sfx + "_2_angry",    wAngry],
+    ["brow_" + sfx + "_3_sad",      wSad],
+    ["brow_" + sfx + "_4_focus",    wFocus],
+  ];
+  let sum = 0;
+  for (const it of items) sum += it[1];
+  if (sum > 0.001) {
+    for (const [k, wt] of items) {
+      const a = (wt / sum) * 0.88;
+      const im = imgs[k];
+      if (im && a > 0.02) {
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.drawImage(im, -bw * 0.5, -bh * 0.5, bw, bh);
+        ctx.restore();
+      }
+    }
+  }
+  ctx.restore();
+}
+
+// ③ 입 16종 지능형 음소·표정 분류기 + 80ms 부드러운 크로스페이드
+function selectMouthKey(nowMs) {
+  if (nowMs < mouthBlend.cycleUntil && mouthBlend.cycleIdx >= 0) {
+    return MOUTH_KEYS[mouthBlend.cycleIdx];
+  }
+  if (phys.testCat > 0.1) return "m12_cat";
+
+  const tongue  = clamp(track.tongue, 0, 1);
+  const jaw     = clamp(track.jaw + phys.cheekPoke * 0.30, 0, 1.15);
+  const smileL  = clamp(track.smileL + phys.headPat * 0.55 + phys.testSmile * 0.70, 0, 1);
+  const smileR  = clamp(track.smileR + phys.headPat * 0.55 + phys.testSmile * 0.70, 0, 1);
+  const smile   = (smileL + smileR) * 0.5;
+  const smirk   = Math.abs(smileL - smileR);
+  const frown   = (track.frownL + track.frownR) * 0.5;
+  const stretch = (track.stretchL + track.stretchR) * 0.5;
+  const funnel  = track.funnel;
+  const pucker  = track.pucker;
+  const wideEye = (track.wideL + track.wideR) * 0.5;
+
+  // 1) 메롱 최우선 (2단계: 살짝 메롱 vs 큰 메롱)
+  if (tongue > 0.52) return "m15_merong";
+  if (tongue > 0.16) return "m14_blep";
+
+  // 2) 열린 입 음소 & 표정 분류
+  if (jaw > 0.11) {
+    // 둥근 입 ('우' / '오' / 놀람)
+    if (pucker > 0.44 && jaw < 0.34) return "m09_u";
+    if ((funnel > 0.34 || pucker > 0.36) && jaw >= 0.24) {
+      return (wideEye > 0.32 && jaw < 0.48) ? "m11_gasp" : "m08_o";
+    }
+    if (wideEye > 0.42 && smile < 0.25 && jaw > 0.22 && jaw < 0.50) return "m11_gasp";
+    // 가로로 벌린 '이' / '에'
+    if (stretch > 0.36 && jaw < 0.34) return "m07_i";
+    if (smile > 0.52 && jaw > 0.38) return "m10_laugh";
+    if (jaw > 0.54) return "m05_a_wide";
+    if (stretch > 0.26 || (smile > 0.32 && jaw > 0.24)) return "m06_e";
+    return "m04_a_small";
+  }
+
+  // 3) 닫힌 입 표정 분류
+  if (pucker > 0.46) return "m09_u";
+  if (frown > 0.26 || track.mouthPress > 0.48) return "m03_pout";
+  if (smirk > 0.28 && smile > 0.20) return "m13_smirk";
+  if (smile > 0.56) return "m01_smile_wide";
+  if (smile > 0.16) return "m00_smile";
+  return "m02_neutral";
+}
+
+function drawMouthPNG(ctx, nowMs, dt, dx, dy, drawW, drawH) {
+  const targetKey = selectMouthKey(nowMs);
+  if (targetKey !== mouthBlend.cur && (nowMs - mouthBlend.lastSwitchMs > 55 || targetKey === "m15_merong")) {
+    mouthBlend.prev = mouthBlend.cur;
+    mouthBlend.cur = targetKey;
+    mouthBlend.t = 0.0;
+    mouthBlend.lastSwitchMs = nowMs;
+  }
+  // 80ms 고속 부드러운 크로스페이드
+  mouthBlend.t = Math.min(1.0, mouthBlend.t + dt * 12.5);
+
+  const fp = FACE_PT.mouth;
+  const shiftX = clamp(track.mouthX * 5.5, -6, 6);
+  const smile = (track.smileL + track.smileR) * 0.5;
+  // 연속 스케일링 보간으로 16종 파츠 사이를 자연스럽게 연결
+  const scaleX = clamp(1.0 + (track.stretchL + track.stretchR) * 0.08 + smile * 0.05 - track.pucker * 0.08, 0.88, 1.14);
+  const scaleY = clamp(1.0 + (track.jaw > 0.11 ? (track.jaw - 0.35) * 0.16 : 0), 0.88, 1.16);
+  // 180x160 2x 레티나 PNG -> 90x80 (윗입술 앵커 pivot_y=52 -> 26)
+  const mw = 90.0, mh = 80.0, pivotY = 26.0;
+
+  ctx.save();
+  applyMeshTangentTransform(ctx, fp.cx, fp.cy, dx, dy, drawW, drawH);
+  ctx.translate(shiftX, 0);
+  ctx.scale(scaleX, scaleY);
+
+  const flipSmirk = (mouthBlend.cur === "m13_smirk" && track.smileL > track.smileR) ? -1 : 1;
+  const drawOne = (key, alpha) => {
+    const im = imgs[key];
+    if (!im || alpha <= 0.015) return;
     ctx.save();
-    applyMeshTangentTransform(ctx, fp.cx, fp.cy, dx, dy, drawW, drawH);
-    ctx.lineCap = "round";
-
-    // 부드러운 브라운 그라데이션 테이퍼 눈썹 (2겹 스트로크)
-    ctx.strokeStyle = "rgba(128, 84, 54, 0.88)";
-    ctx.lineWidth = 3.2;
-    ctx.beginPath();
-    ctx.moveTo(inX, inY);
-    ctx.quadraticCurveTo(midX, midY, outX, outY);
-    ctx.stroke();
-
-    ctx.strokeStyle = "rgba(92, 56, 34, 0.75)";
-    ctx.lineWidth = 1.7;
-    ctx.beginPath();
-    ctx.moveTo(inX * 0.88, inY + 0.3);
-    ctx.quadraticCurveTo(midX, midY + 0.2, outX * 0.85, outY + 0.2);
-    ctx.stroke();
+    ctx.globalAlpha = alpha;
+    if (key === "m13_smirk" && flipSmirk < 0) ctx.scale(-1, 1);
+    ctx.drawImage(im, -mw * 0.5, -pivotY, mw, mh);
     ctx.restore();
   };
 
-  drawOne("L", FACE_PT.browL);
-  drawOne("R", FACE_PT.browR);
-
-  // 강하게 찡그릴 때 미간 주름 & 코 찡긋 미세 음영
-  const furrow = clamp(((track.browDownL + track.browDownR) * 0.5 - 0.32) * 1.8, 0, 1);
-  if (furrow > 0.05) {
-    ctx.save();
-    applyMeshTangentTransform(ctx, 511.5, 316.0, dx, dy, drawW, drawH);
-    ctx.strokeStyle = `rgba(148, 92, 72, ${furrow * 0.55})`;
-    ctx.lineWidth = 1.7;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(-6, -5); ctx.quadraticCurveTo(-4, 0, -5, 5);
-    ctx.moveTo( 6, -5); ctx.quadraticCurveTo( 4, 0,  5, 5);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  if (track.noseSneer > 0.25) {
-    const sn = clamp((track.noseSneer - 0.25) * 1.5, 0, 1);
-    ctx.save();
-    applyMeshTangentTransform(ctx, FACE_PT.nose.cx, FACE_PT.nose.cy - 10, dx, dy, drawW, drawH);
-    ctx.strokeStyle = `rgba(175, 115, 96, ${sn * 0.42})`;
-    ctx.lineWidth = 1.5;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(-6, 0); ctx.quadraticCurveTo(0, -2.5, 6, 0);
-    ctx.stroke();
-    ctx.restore();
-  }
-}
-
-// ③ 해부학적 애니메 입 · 곡선형 치아 · 구강 음영 · 정식 "메롱" 혀 렌더러
-function drawMouthV5(ctx, dx, dy, drawW, drawH) {
-  const fp = FACE_PT.mouth;
-  const smileL = clamp(track.smileL + phys.headPat * 0.65, 0, 1);
-  const smileR = clamp(track.smileR + phys.headPat * 0.65, 0, 1);
-  const smile  = (smileL + smileR) * 0.5;
-  const frownL = track.frownL;
-  const frownR = track.frownR;
-  const frown  = (frownL + frownR) * 0.5;
-  const stretch = (track.stretchL + track.stretchR) * 0.5;
-  const round  = clamp(track.funnel * 0.95 + track.pucker * 0.90, 0, 1);
-  const tongue = clamp(track.tongue, 0, 1);
-  // 메롱 시 입도 자연스럽게 최소 개방 확보
-  const open   = clamp(Math.max(track.jaw * 1.28 + phys.cheekPoke * 0.35, tongue * 0.52), 0, 1.15);
-  const press  = track.mouthPress;
-  const shrug  = track.mouthShrug;
-
-  // 좌우 비대칭 폭 및 입꼬리 높이
-  const baseW = 19.5 + (stretch * 9.5 + smile * 7.5 - round * 9.5 - press * 2.5);
-  const halfWL = clamp(baseW + (smileL - smileR) * 3.5, 9.5, 34.0);
-  const halfWR = clamp(baseW + (smileR - smileL) * 3.5, 9.5, 34.0);
-  const shiftX = track.mouthX * 9.0 + track.jawX * 4.5;
-
-  const cornerYL = -smileL * 7.8 + frownL * 7.8 + round * 1.5;
-  const cornerYR = -smileR * 7.8 + frownR * 7.8 + round * 1.5;
-  const openH = open * 29.0 * (1.0 - press * 0.55);
-
-  ctx.save();
-  applyMeshTangentTransform(ctx, fp.cx, fp.cy, dx, dy, drawW, drawH);
-  ctx.translate(shiftX, -shrug * 3.0);
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-
-  if (open < 0.085 && tongue < 0.08) {
-    // --- 닫힌 입 (미소 / 뾰로통 / 앙다물기 / 오므리기) ---
-    const midY = 3.2 + smile * 2.4 - frown * 6.5 - shrug * 2.5;
-    // 아랫입술 부드러운 입체 음영
-    ctx.strokeStyle = "rgba(224, 138, 132, 0.42)";
-    ctx.lineWidth = 4.6;
-    ctx.beginPath();
-    ctx.moveTo(-halfWL * 0.52, midY + 4.0);
-    ctx.quadraticCurveTo(0, midY + 6.5 + round * 2.0, halfWR * 0.52, midY + 4.0);
-    ctx.stroke();
-
-    // 아랫입술 은은한 글로스 하이라이트
-    ctx.fillStyle = "rgba(255, 244, 242, 0.55)";
-    ctx.beginPath();
-    ctx.ellipse(2.5, midY + 3.6, halfWR * 0.18, 1.3, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 섬세한 입술 선화 (큐피드 보우 미세 굴곡)
-    ctx.strokeStyle = "#83483f";
-    ctx.lineWidth = 2.6 + press * 0.6;
-    ctx.beginPath();
-    ctx.moveTo(-halfWL, cornerYL);
-    ctx.bezierCurveTo(-halfWL * 0.42, midY + 0.8, -3.5, midY - 0.6, 0, midY + 0.4);
-    ctx.bezierCurveTo(3.5, midY - 0.6, halfWR * 0.42, midY + 0.8, halfWR, cornerYR);
-    ctx.stroke();
+  if (mouthBlend.t < 0.99 && mouthBlend.prev !== mouthBlend.cur) {
+    drawOne(mouthBlend.prev, 1.0 - mouthBlend.t);
+    drawOne(mouthBlend.cur, mouthBlend.t);
   } else {
-    // --- 열린 입 (아/애/이/오/우/말하기/메롱) ---
-    const topArchY = -3.8 - smile * 1.8 - round * 2.5;
-    const botDipY  = openH + 3.5 + round * 2.5;
-    const cupDip   = 1.4 * (1.0 - round * 0.7);
-
-    // 입 내부 경계 패스 정의
-    const traceMouthPath = () => {
-      ctx.beginPath();
-      ctx.moveTo(-halfWL, cornerYL * 0.65);
-      // 윗입술 (좌 -> 큐피드 보우 -> 우)
-      ctx.bezierCurveTo(-halfWL * 0.52, topArchY, -halfWL * 0.16, topArchY - 0.8, 0, topArchY + cupDip);
-      ctx.bezierCurveTo(halfWR * 0.16, topArchY - 0.8, halfWR * 0.52, topArchY, halfWR, cornerYR * 0.65);
-      // 아랫입술 (우 -> 하단 중앙 -> 좌)
-      const botRound = lerp(0.76, 0.92, round);
-      ctx.bezierCurveTo(halfWR * botRound, botDipY * 0.92, halfWR * 0.35, botDipY, 0, botDipY);
-      ctx.bezierCurveTo(-halfWL * 0.35, botDipY, -halfWL * botRound, botDipY * 0.92, -halfWL, cornerYL * 0.65);
-      ctx.closePath();
-    };
-
-    // 1) 구강 내부 (클리핑 영역)
-    ctx.save();
-    traceMouthPath();
-    ctx.clip();
-
-    // 깊은 구강 음영 그라데이션 (목구멍 다크 버건디 -> 안쪽 로즈)
-    const cavGrad = ctx.createLinearGradient(0, topArchY - 2, 0, botDipY + 2);
-    cavGrad.addColorStop(0.0, "#4c1721");
-    cavGrad.addColorStop(0.45, "#7e2b38");
-    cavGrad.addColorStop(1.0, "#b64858");
-    ctx.fillStyle = cavGrad;
-    ctx.fillRect(-42, topArchY - 10, 84, botDipY - topArchY + 24);
-
-    // 2) 입안 혀 (이상한 동그라미 완전 폐기 -> 자연스러운 안장/U자 곡선형 혀!)
-    if (openH > 5.0 && tongue < 0.15) {
-      const tTop = botDipY - openH * 0.44;
-      const tGrad = ctx.createLinearGradient(0, tTop, 0, botDipY + 4);
-      tGrad.addColorStop(0.0, "#ea8696");
-      tGrad.addColorStop(0.65, "#d86b7c");
-      tGrad.addColorStop(1.0, "#bd5062");
-      ctx.fillStyle = tGrad;
-      ctx.beginPath();
-      ctx.moveTo(-halfWL * 0.82, botDipY + 6);
-      ctx.quadraticCurveTo(-halfWL * 0.48, tTop + 1.5, -4.5, tTop + 1.0);
-      // 혀 중앙 살짝 패임(정중구)
-      ctx.quadraticCurveTo(0, tTop + 3.2, 4.5, tTop + 1.0);
-      ctx.quadraticCurveTo(halfWR * 0.48, tTop + 1.5, halfWR * 0.82, botDipY + 6);
-      ctx.closePath();
-      ctx.fill();
-
-      // 혀 중앙 부드러운 음영선
-      ctx.strokeStyle = "rgba(155, 58, 74, 0.35)";
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(0, tTop + 2.8);
-      ctx.lineTo(0, botDipY + 2);
-      ctx.stroke();
-    }
-
-    // 3) 아랫니 아치 (크게 벌리거나 '이' 발음 시 은은하게 노출)
-    const lowerTeethVis = clamp((open - 0.36) * 1.4 + stretch * 0.45 - round * 0.8 - tongue * 1.5, 0, 1);
-    if (lowerTeethVis > 0.08 && openH > 10.0) {
-      const ltH = Math.min(4.8, openH * 0.22) * lowerTeethVis;
-      const ltW = Math.min(halfWL, halfWR) * 0.72;
-      const ltGrad = ctx.createLinearGradient(0, botDipY - ltH - 1, 0, botDipY + 1);
-      ltGrad.addColorStop(0, "rgba(246, 240, 238, 0.90)");
-      ltGrad.addColorStop(1, "rgba(220, 206, 204, 0.92)");
-      ctx.fillStyle = ltGrad;
-      ctx.beginPath();
-      ctx.moveTo(-ltW, botDipY + 2);
-      ctx.quadraticCurveTo(0, botDipY - ltH - 1.5, ltW, botDipY + 2);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // 4) 곡선형 윗니 아치 (앞니 굴곡 + 반투명 에나멜 음영, '오/우' 시 자연스럽게 숨김)
-    const upperTeethVis = clamp(1.0 - round * 1.05, 0, 1);
-    if (upperTeethVis > 0.12 && openH > 3.5) {
-      const utH = Math.min(6.4, openH * 0.44 + smile * 2.2) * upperTeethVis;
-      const utWL = halfWL * 0.84;
-      const utWR = halfWR * 0.84;
-      const utGrad = ctx.createLinearGradient(0, topArchY - 2, 0, topArchY + utH + 2);
-      utGrad.addColorStop(0.0, "#efe8e6");
-      utGrad.addColorStop(0.35, "#ffffff");
-      utGrad.addColorStop(1.0, "#f5ecea");
-      ctx.fillStyle = utGrad;
-
-      ctx.beginPath();
-      ctx.moveTo(-utWL, topArchY - 4);
-      ctx.lineTo(utWR, topArchY - 4);
-      ctx.lineTo(utWR, topArchY + utH * 0.65);
-      // 부드러운 치열 아치 곡선 (중앙 앞니 살짝 도드라짐)
-      ctx.bezierCurveTo(utWR * 0.48, topArchY + utH * 1.05, 2.5, topArchY + utH * 1.12, 0, topArchY + utH * 1.04);
-      ctx.bezierCurveTo(-2.5, topArchY + utH * 1.12, -utWL * 0.48, topArchY + utH * 1.05, -utWL, topArchY + utH * 0.65);
-      ctx.closePath();
-      ctx.fill();
-
-      // 미세한 치아 경계 힌트 (과하지 않게 은은한 애니메 스타일)
-      ctx.strokeStyle = "rgba(185, 162, 160, 0.34)";
-      ctx.lineWidth = 0.9;
-      ctx.beginPath();
-      ctx.moveTo(0, topArchY + 1.5); ctx.lineTo(0, topArchY + utH * 1.02);
-      ctx.moveTo(-5.8, topArchY + 1.5); ctx.lineTo(-5.6, topArchY + utH * 0.92);
-      ctx.moveTo( 5.8, topArchY + 1.5); ctx.lineTo( 5.6, topArchY + utH * 0.92);
-      ctx.stroke();
-
-      // 윗니 하단 미세 그림자
-      ctx.strokeStyle = "rgba(120, 52, 62, 0.28)";
-      ctx.lineWidth = 1.0;
-      ctx.beginPath();
-      ctx.moveTo(-utWL * 0.9, topArchY + utH * 0.78);
-      ctx.quadraticCurveTo(0, topArchY + utH * 1.12, utWR * 0.9, topArchY + utH * 0.78);
-      ctx.stroke();
-    }
-
-    // 5) 윗입술 캐스트 그림자
-    const lipShadow = ctx.createLinearGradient(0, topArchY - 1, 0, topArchY + 5);
-    lipShadow.addColorStop(0, "rgba(70, 22, 30, 0.38)");
-    lipShadow.addColorStop(1, "rgba(70, 22, 30, 0.0)");
-    ctx.fillStyle = lipShadow;
-    ctx.fillRect(-38, topArchY - 2, 76, 7);
-
-    ctx.restore(); // 구강 클립 해제
-
-    // 6) 아랫입술 입체 핑크 림 + 글로스
-    ctx.strokeStyle = "rgba(225, 132, 130, 0.45)";
-    ctx.lineWidth = 3.8;
-    ctx.beginPath();
-    ctx.moveTo(-halfWL * 0.52, botDipY + 2.4);
-    ctx.quadraticCurveTo(0, botDipY + 4.4, halfWR * 0.52, botDipY + 2.4);
-    ctx.stroke();
-
-    // 7) 입술 외곽 선화 (윗입술 진하게, 아랫입술 여리게)
-    traceMouthPath();
-    ctx.strokeStyle = "rgba(128, 66, 58, 0.72)";
-    ctx.lineWidth = 1.9;
-    ctx.stroke();
-
-    ctx.strokeStyle = "#6e3832";
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.moveTo(-halfWL, cornerYL * 0.65);
-    ctx.bezierCurveTo(-halfWL * 0.52, topArchY, -halfWL * 0.16, topArchY - 0.8, 0, topArchY + cupDip);
-    ctx.bezierCurveTo(halfWR * 0.16, topArchY - 0.8, halfWR * 0.52, topArchY, halfWR, cornerYR * 0.65);
-    ctx.stroke();
-
-    // 8) 정식 "메롱" 혀 내밀기 레이어 (입술 클립 바깥으로 자연스럽게 돌출!)
-    if (tongue > 0.08) {
-      const tExt = smoothstep(0.08, 0.95, tongue);
-      const tStartY = topArchY + Math.min(openH * 0.48, 12.0);
-      const tLen = 10.0 + tExt * 24.0;
-      const tW = Math.min(halfWL, halfWR) * (0.58 + tExt * 0.14);
-      const tipX = track.mouthX * 5.0 - track.roll * 7.0;
-      const tipY = tStartY + tLen;
-
-      // 아랫입술 위에 떨어지는 혀 그림자
-      ctx.save();
-      ctx.fillStyle = `rgba(110, 42, 54, ${0.32 * tExt})`;
-      ctx.beginPath();
-      ctx.ellipse(tipX * 0.5, botDipY + 4.5, tW * 0.95, 4.5 * tExt, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // 혀 본체 (자연스럽게 끝이 둥글고 가늘어지는 애니메 혀)
-      const tBodyGrad = ctx.createLinearGradient(0, tStartY, tipX, tipY);
-      tBodyGrad.addColorStop(0.0, "#ce5c70");
-      tBodyGrad.addColorStop(0.45, "#f08598");
-      tBodyGrad.addColorStop(1.0, "#f9a4b4");
-      ctx.fillStyle = tBodyGrad;
-
-      ctx.beginPath();
-      ctx.moveTo(-tW * 0.92, tStartY);
-      ctx.bezierCurveTo(-tW * 1.05, tStartY + tLen * 0.55, tipX - tW * 0.72, tipY, tipX, tipY);
-      ctx.bezierCurveTo(tipX + tW * 0.72, tipY, tW * 1.05, tStartY + tLen * 0.55, tW * 0.92, tStartY);
-      ctx.closePath();
-      ctx.fill();
-
-      // 혀 중앙 세로 홈(정중구)
-      ctx.strokeStyle = "rgba(168, 62, 82, 0.45)";
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(0, tStartY + 2.0);
-      ctx.quadraticCurveTo(tipX * 0.45, tStartY + tLen * 0.55, tipX * 0.82, tipY - 5.5);
-      ctx.stroke();
-
-      // 혀 촉촉한 광택 하이라이트
-      ctx.fillStyle = "rgba(255, 232, 238, 0.55)";
-      ctx.beginPath();
-      ctx.ellipse(tipX * 0.45 - tW * 0.30, tStartY + tLen * 0.62, tW * 0.18, tLen * 0.14, 0.18, 0, Math.PI * 2);
-      ctx.fill();
-
-      // 섬세한 혀 윤곽선
-      ctx.strokeStyle = "rgba(155, 62, 78, 0.78)";
-      ctx.lineWidth = 1.7;
-      ctx.beginPath();
-      ctx.moveTo(-tW * 0.92, tStartY + 1.5);
-      ctx.bezierCurveTo(-tW * 1.05, tStartY + tLen * 0.55, tipX - tW * 0.72, tipY, tipX, tipY);
-      ctx.bezierCurveTo(tipX + tW * 0.72, tipY, tW * 1.05, tStartY + tLen * 0.55, tW * 0.92, tStartY + 1.5);
-      ctx.stroke();
-      ctx.restore();
-    }
+    drawOne(mouthBlend.cur, 1.0);
   }
   ctx.restore();
 }
 
-// ④ 볼터치 + 애니메 볼 사선(강한 미소/부끄러움)
-function drawBlushV5(ctx, dx, dy, drawW, drawH) {
+// ④ 볼터치(기본/사선) · 미간 주름 · 반짝이/하트 감정 효과 4종 PNG
+function drawFxPNG(ctx, nowMs, dx, dy, drawW, drawH) {
   const smile = (track.smileL + track.smileR) * 0.5;
-  const intensity = clamp(0.18 + smile * 0.48 + track.cheekPuff * 0.42 + phys.headPat * 0.65, 0.12, 0.95);
-  const sp = ASSET_SPEC.blush;
-  const fp = FACE_PT.blush;
-  ctx.save();
-  applyMeshTangentTransform(ctx, fp.cx, fp.cy, dx, dy, drawW, drawH);
-  if (imgs.blush) {
-    ctx.globalAlpha = intensity;
-    ctx.drawImage(imgs.blush, sp.x - fp.cx, sp.y - fp.cy, sp.w, sp.h);
-  }
-  if (intensity > 0.52) {
-    const hatchA = clamp((intensity - 0.52) * 1.35, 0, 0.55);
-    ctx.globalAlpha = hatchA;
-    ctx.strokeStyle = "#e86e82";
-    ctx.lineWidth = 1.6;
-    ctx.lineCap = "round";
-    for (const side of [-1, 1]) {
-      const bx = side * 66;
-      for (let i = -1; i <= 1; i++) {
-        ctx.beginPath();
-        ctx.moveTo(bx + i * 7.5 + 2.5, -5.5);
-        ctx.lineTo(bx + i * 7.5 - 2.5,  5.5);
-        ctx.stroke();
-      }
+  const shyLevel = clamp(smile * 0.65 + track.cheekPuff * 0.45 + phys.headPat * 0.95 + phys.testSmile * 0.85, 0, 1);
+
+  // 1) 기본/수줍은 사선 볼터치 PNG
+  if (imgs.fxBlushBase || imgs.fxBlushShy) {
+    const fp = FACE_PT.blush;
+    const bw = 204.0, bh = 71.4; // 240x84 * 0.85
+    ctx.save();
+    applyMeshTangentTransform(ctx, fp.cx, fp.cy, dx, dy, drawW, drawH);
+    if (imgs.fxBlushBase) {
+      ctx.globalAlpha = clamp(0.18 + shyLevel * 0.36, 0.14, 0.56);
+      ctx.drawImage(imgs.fxBlushBase, -bw * 0.5, -bh * 0.5, bw, bh);
     }
+    if (imgs.fxBlushShy && shyLevel > 0.30) {
+      ctx.globalAlpha = clamp((shyLevel - 0.30) * 1.15, 0, 0.82);
+      ctx.drawImage(imgs.fxBlushShy, -bw * 0.5, -bh * 0.5, bw, bh);
+    }
+    ctx.restore();
   }
-  ctx.restore();
+
+  // 2) 미간 찡그림 주름 PNG (화남/찡그림 시에만 페이드인)
+  const furrow = clamp(((track.browDownL + track.browDownR) * 0.5 - 0.30) * 1.9, 0, 1);
+  if (imgs.fxFurrow && furrow > 0.04) {
+    const fp = FACE_PT.furrow;
+    const fw = 43.2, fh = 28.8; // 96x64 * 0.45
+    ctx.save();
+    applyMeshTangentTransform(ctx, fp.cx, fp.cy, dx, dy, drawW, drawH);
+    ctx.globalAlpha = furrow * 0.82;
+    ctx.drawImage(imgs.fxFurrow, -fw * 0.5, -fh * 0.5, fw, fh);
+    ctx.restore();
+  }
+
+  // 3) 반짝이·하트 감정 효과 PNG (머리 쓰다듬기 / 환한 웃음 / 눈웃음 시 우아하게 떠다님)
+  const sparkLvl = clamp(phys.headPat * 1.15 + phys.testSmile * 0.95 + Math.max(0, smile - 0.62) * 1.6, 0, 1);
+  if (imgs.fxSparkle && sparkLvl > 0.05) {
+    const fp = FACE_PT.headFx;
+    const sw = 340.0, sh = 297.5;
+    const floatY = Math.sin(nowMs * 0.005) * 6.0;
+    const pulse = 0.96 + Math.sin(nowMs * 0.007) * 0.05;
+    ctx.save();
+    applyMeshTangentTransform(ctx, fp.cx, fp.cy, dx, dy, drawW, drawH);
+    ctx.translate(0, floatY);
+    ctx.scale(pulse, pulse);
+    ctx.globalAlpha = sparkLvl * 0.92;
+    ctx.drawImage(imgs.fxSparkle, -sw * 0.5, -sh * 0.5, sw, sh);
+    ctx.restore();
+  }
 }
 
 // =========================================================
@@ -1688,6 +1378,8 @@ window.addEventListener("resize", resize);
 resize();
 
 let prevMs = performance.now();
+let fpsCount = 0, fpsLast = performance.now();
+
 function render(nowMs) {
   const dt = clamp((nowMs - prevMs) * 0.001, 0.004, 0.05);
   prevMs = nowMs;
@@ -1695,14 +1387,16 @@ function render(nowMs) {
   fpsCount++;
   if (nowMs - fpsLast >= 500) {
     ui.fps = Math.round((fpsCount * 1000) / (nowMs - fpsLast));
-    fpsCount = 0;
-    fpsLast = nowMs;
+    fpsCount = 0; fpsLast = nowMs;
   }
 
-  phys.headPat = Math.max(0, phys.headPat - dt * 0.75);
-  phys.cheekPoke = Math.max(0, phys.cheekPoke - dt * 1.3);
-  phys.testTongue = Math.max(0, phys.testTongue - dt * 0.9);
-  phys.testWink = Math.max(0, phys.testWink - dt * 1.0);
+  phys.headPat    = Math.max(0, phys.headPat - dt * 0.72);
+  phys.cheekPoke  = Math.max(0, phys.cheekPoke - dt * 1.25);
+  phys.testBlep   = Math.max(0, phys.testBlep - dt * 0.85);
+  phys.testMerong = Math.max(0, phys.testMerong - dt * 0.85);
+  phys.testWink   = Math.max(0, phys.testWink - dt * 0.95);
+  phys.testSmile  = Math.max(0, phys.testSmile - dt * 0.85);
+  phys.testCat    = Math.max(0, phys.testCat - dt * 0.85);
 
   updateTracking(nowMs, dt);
 
@@ -1715,20 +1409,21 @@ function render(nowMs) {
   phys.prevPosY = track.posY;
   phys.prevRoll = track.roll;
 
-  const hairDrive = -track.roll * 1.25 - track.yaw * 0.85 - track.posX * 0.50;
-  stepSpring(phys.bodyLean, track.posX * 0.72 + track.yaw * 0.42, dt);
+  const hairDrive = -track.roll * 1.20 - track.yaw * 0.80 - track.posX * 0.45;
+  stepSpring(phys.bodyLean, track.posX * 0.68 + track.yaw * 0.38, dt);
   stepSpring(phys.pony1, hairDrive, dt);
-  stepSpring(phys.pony2, phys.pony1.x * 1.22, dt);
-  stepSpring(phys.sideL, -track.roll * 0.95 - track.yaw * 0.45, dt);
-  stepSpring(phys.sideR, -track.roll * 0.95 - track.yaw * 0.45, dt);
-  stepSpring(phys.bangsX, -track.roll * 0.50 - track.yaw * 0.38, dt);
-  stepSpring(phys.bangsY, track.pitch * 0.55, dt);
-  stepSpring(phys.bustY, -breath * 0.25 + clamp(velPosY * 0.32, -0.85, 0.85), dt);
-  stepSpring(phys.bustX, -phys.bodyLean.x * 0.42 - clamp(velRoll * 0.20, -0.65, 0.65), dt);
-  stepSpring(phys.tie, -phys.bodyLean.x * 0.80 - track.roll * 0.50, dt);
-  stepSpring(phys.armL, -phys.bodyLean.x * 0.50 - track.roll * 0.25, dt);
-  stepSpring(phys.armR, -phys.bodyLean.x * 0.50 - track.roll * 0.25, dt);
-  stepSpring(phys.irisBounce, 0, dt);
+  stepSpring(phys.pony2, phys.pony1.x * 1.20, dt);
+  stepSpring(phys.sideL, -track.roll * 0.90 - track.yaw * 0.42, dt);
+  stepSpring(phys.sideR, -track.roll * 0.90 - track.yaw * 0.42, dt);
+  stepSpring(phys.bangsX, -track.roll * 0.48 - track.yaw * 0.34, dt);
+  stepSpring(phys.bangsY, track.pitch * 0.48, dt);
+  stepSpring(phys.bustY, -breath * 0.25 + clamp(velPosY * 0.30, -0.8, 0.8), dt);
+  stepSpring(phys.bustX, -phys.bodyLean.x * 0.40 - clamp(velRoll * 0.18, -0.6, 0.6), dt);
+  stepSpring(phys.tie, -phys.bodyLean.x * 0.78 - track.roll * 0.46, dt);
+  stepSpring(phys.armL, -phys.bodyLean.x * 0.46 - track.roll * 0.22, dt);
+  stepSpring(phys.armR, -phys.bodyLean.x * 0.46 - track.roll * 0.22, dt);
+  stepSpring(phys.hlLagX, track.gazeX * 0.65 + track.yaw * 0.35, dt);
+  stepSpring(phys.hlLagY, track.gazeY * 0.65 + track.pitch * 0.35, dt);
 
   deformCtx.roll = track.roll;
   deformCtx.yaw = track.yaw;
@@ -1747,10 +1442,7 @@ function render(nowMs) {
   deformCtx.armL = phys.armL.x;
   deformCtx.armR = phys.armR.x;
   deformCtx.jawOpen = clamp(track.jaw, 0, 1);
-  deformCtx.jawX = track.jawX;
   deformCtx.cheekPuff = track.cheekPuff;
-  deformCtx.cheekSqL = track.cheekSqL;
-  deformCtx.cheekSqR = track.cheekSqR;
   deformCtx.headScale = cfg.headScale;
   deformCtx.physScale = cfg.physScale;
 
@@ -1765,13 +1457,13 @@ function render(nowMs) {
   const ratio = TEX_W / TEX_H;
   const bustH = vh * 2.02;
   const fullH = Math.min(vh * 0.94, (vw * 0.98) / ratio);
-  const zoom = 1.0 + track.posZ * 0.18;
+  const zoom = 1.0 + track.posZ * 0.16;
   const drawH = (fullH + (bustH - fullH) * ui.viewT) * zoom;
   const drawW = drawH * ratio;
 
-  const bustDy = vh * 0.015 + track.posY * 22 * cfg.headScale;
+  const bustDy = vh * 0.015 + track.posY * 18 * cfg.headScale;
   const fullDy = (vh - drawH) * 0.50;
-  const dx = (vw - drawW) * 0.50 + phys.bodyLean.x * vw * 0.038;
+  const dx = (vw - drawW) * 0.50 + phys.bodyLean.x * vw * 0.034;
   const dy = fullDy + (bustDy - fullDy) * ui.viewT;
 
   if (gl) {
@@ -1816,28 +1508,13 @@ function render(nowMs) {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, glIdxBuffer);
     gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
 
-    // 2D 고정밀 표정 오버레이
-    drawBlushV5(fxCtx, dx, dy, drawW, drawH);
-    drawEyeV5(fxCtx, "L", "eyeLSclera", "eyeLIris", FACE_PT.eyeL, dx, dy, drawW, drawH);
-    drawEyeV5(fxCtx, "R", "eyeRSclera", "eyeRIris", FACE_PT.eyeR, dx, dy, drawW, drawH);
-    drawBrowsV5(fxCtx, dx, dy, drawW, drawH);
-    drawMouthV5(fxCtx, dx, dy, drawW, drawH);
-  }
-
-  for (let i = particles.length - 1; i >= 0; i--) {
-    const p = particles[i];
-    p.x += p.vx; p.y += p.vy; p.vy += 0.07; p.life -= 0.025;
-    if (p.life <= 0) { particles.splice(i, 1); continue; }
-    fxCtx.save();
-    fxCtx.globalAlpha = p.life;
-    fxCtx.fillStyle = p.color;
-    if (p.heart) {
-      fxCtx.font = `${Math.round(p.size * 2.1)}px sans-serif`;
-      fxCtx.fillText("♥", p.x, p.y);
-    } else {
-      fxCtx.beginPath(); fxCtx.arc(p.x, p.y, p.size * p.life * 0.55, 0, Math.PI * 2); fxCtx.fill();
-    }
-    fxCtx.restore();
+    // 2D 100% PNG 표정 파츠 레이어 (자코비안 동기화)
+    drawFxPNG(fxCtx, nowMs, dx, dy, drawW, drawH);
+    drawEyePNG(fxCtx, "L", FACE_PT.eyeL, dx, dy, drawW, drawH);
+    drawEyePNG(fxCtx, "R", FACE_PT.eyeR, dx, dy, drawW, drawH);
+    drawBrowPNG(fxCtx, "L", FACE_PT.browL, dx, dy, drawW, drawH);
+    drawBrowPNG(fxCtx, "R", FACE_PT.browR, dx, dy, drawW, drawH);
+    drawMouthPNG(fxCtx, nowMs, dt, dx, dy, drawW, drawH);
   }
 
   let status;
@@ -1850,18 +1527,18 @@ function render(nowMs) {
   } else if (!baseReady) {
     status = failedAssets.length > 0
       ? `에셋 로드 실패 (${loadedAssets}/${totalAssets})\nassets/ 폴더 확인: ${failedAssets[0]}`
-      : `고해상도 메쉬 로딩 중 (${loadedAssets}/${totalAssets})...`;
+      : `고화질 47파츠 로딩 중 (${loadedAssets}/${totalAssets})...`;
   } else if (ui.running) {
-    status = `WebGL v5 (${ui.delegateMode}${ui.lowLightBoost ? "·저조도보정" : ""}) ${ui.fps}fps`;
+    status = `WebGL v6 · 47 PNG (CPU 안정모드) ${ui.fps}fps`;
   } else {
-    status = `WebGL v5 준비 완료 · 드래그/설정 테스트 또는 카메라 시작`;
+    status = `WebGL v6 준비 완료 (${loadedAssets}/${totalAssets} PNG) · 드래그/설정 테스트`;
   }
 
   hud.textContent =
     `${status}\n` +
     `6DoF Roll:${(track.roll*57.3).toFixed(0)}° Yaw:${(track.yaw*57.3).toFixed(0)}° Pitch:${(track.pitch*57.3).toFixed(0)}° Z:${track.posZ.toFixed(2)}\n` +
     `눈 L:${track.blinkL.toFixed(2)} R:${track.blinkR.toFixed(2)} | 시선 X:${track.gazeX.toFixed(2)} Y:${track.gazeY.toFixed(2)}\n` +
-    `입:${track.jaw.toFixed(2)} 미소:${((track.smileL+track.smileR)*0.5).toFixed(2)} 메롱:${track.tongue.toFixed(2)} 볼:${track.cheekPuff.toFixed(2)}`;
+    `입:${mouthBlend.cur} (${track.jaw.toFixed(2)}) 메롱:${track.tongue.toFixed(2)} 볼:${track.cheekPuff.toFixed(2)}`;
 
   requestAnimationFrame(render);
 }
